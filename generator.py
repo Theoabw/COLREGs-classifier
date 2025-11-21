@@ -1,0 +1,150 @@
+import os
+import random
+from typing import Dict, List, Sequence
+
+from pydub import AudioSegment
+
+# -----------------------------
+# Configuration
+# -----------------------------
+SOURCE_DIR = "source_audio"
+OUTPUT_DIR = "dataset_output"
+# Per-class sample counts to balance data (background dominates real world).
+SAMPLES_PER_CLASS: Dict[str, int] = {
+    "0_background": 600,
+}  # Other classes default to DEFAULT_SAMPLES_PER_CLASS.
+DEFAULT_SAMPLES_PER_CLASS = 200
+SAMPLE_RATE = 22_050
+
+# If you add more horn or background files, list them here.
+HORN_FILES: Sequence[str] = [
+    "horn_1.wav",
+    "horn_2.wav",
+]
+BACKGROUND_FILES: Sequence[str] = [
+    "sea_wind.wav",
+]
+
+# S = Short (about 1s), L = Long (about 5-6s), G = Gap (about 1s).
+PATTERNS: Dict[str, List[str]] = {
+    "0_background": [],
+    "1_alter_starboard": ["S"],
+    "2_alter_port": ["S", "G", "S"],
+    "3_astern": ["S", "G", "S", "G", "S"],
+    "4_turn_starboard": ["S", "G", "S", "G", "S", "G", "S", "G2", "S"],
+    "5_turn_port": ["S", "G", "S", "G", "S", "G", "S", "G2", "S", "G", "S"],
+    "6_doubt_danger": ["S", "G", "S", "G", "S", "G", "S", "G", "S"],
+    "7_underway": ["L"],
+    "8_nuc_maneuver": ["L", "G", "S", "G", "S"],
+    "9_overtake_stbd": ["L", "G", "L", "G", "S"],
+    "10_overtake_port": ["L", "G", "L", "G", "S", "G", "S"],
+    "11_agree_overtake": ["L", "G", "S", "G", "L", "G", "S"],
+}
+
+
+# -----------------------------
+# Utilities
+# -----------------------------
+def load_audio_files(filenames: Sequence[str]) -> List[AudioSegment]:
+    """Load audio files from SOURCE_DIR, raising a helpful error if missing."""
+    tracks: List[AudioSegment] = []
+    for name in filenames:
+        path = os.path.join(SOURCE_DIR, name)
+        if not os.path.exists(path):
+            raise FileNotFoundError(
+                f"Missing source audio: {path}. Place the WAV file in {SOURCE_DIR}."
+            )
+        try:
+            tracks.append(AudioSegment.from_file(path))
+        except Exception as exc:  # pragma: no cover - defensive diagnostics
+            raise RuntimeError(f"Failed to load audio file: {path}") from exc
+    return tracks
+
+
+def get_random_slice(audio: AudioSegment, duration_ms: int) -> AudioSegment:
+    """Return a random slice to avoid repetition. Falls back to whole clip if too short."""
+    if len(audio) <= duration_ms:
+        return audio
+    start = random.randint(0, len(audio) - duration_ms)
+    return audio[start : start + duration_ms]
+
+
+def choose_random_clip(clips: Sequence[AudioSegment]) -> AudioSegment:
+    """Pick one clip from a list; raises if list is empty."""
+    if not clips:
+        raise ValueError("No audio clips available to choose from.")
+    return random.choice(clips)
+
+
+# -----------------------------
+# Sample generation
+# -----------------------------
+def generate_sample(
+    horns: Sequence[AudioSegment],
+    backgrounds: Sequence[AudioSegment],
+    class_name: str,
+    pattern: Sequence[str],
+) -> AudioSegment:
+    """Create a single synthetic sample following the timing pattern."""
+    combined_signal = AudioSegment.silent(duration=random.randint(500, 1500))
+
+    for code in pattern:
+        if code == "S":  # Short blast ~1s with jitter
+            dur = random.randint(800, 1200)
+            combined_signal += get_random_slice(choose_random_clip(horns), dur)
+        elif code == "L":  # Long blast ~5-6s with jitter
+            dur = random.randint(4000, 6000)
+            combined_signal += get_random_slice(choose_random_clip(horns), dur)
+        elif code == "G":  # Gap between blasts ~1s with jitter
+            dur = random.randint(800, 1200)
+            combined_signal += AudioSegment.silent(duration=dur)
+        elif code == "G2":  # Distinct longer gap for compound inland signals
+            dur = random.randint(2500, 3500)
+            combined_signal += AudioSegment.silent(duration=dur)
+        else:
+            raise ValueError(f"Unknown pattern code: {code}")
+
+    combined_signal += AudioSegment.silent(duration=random.randint(1000, 2000))
+
+    # Background must match signal length. Loop if the slice is too short.
+    bg_noise = get_random_slice(choose_random_clip(backgrounds), len(combined_signal))
+    while len(bg_noise) < len(combined_signal):
+        bg_noise += bg_noise
+    bg_noise = bg_noise[: len(combined_signal)]
+
+    horn_gain = random.uniform(-15, -2)  # Randomize SNR
+
+    if class_name == "0_background":
+        final_audio = bg_noise
+    else:
+        final_audio = bg_noise.overlay(combined_signal + horn_gain)
+
+    return final_audio
+
+
+# -----------------------------
+# Main script
+# -----------------------------
+def main() -> None:
+    horns = load_audio_files(HORN_FILES)
+    backgrounds = load_audio_files(BACKGROUND_FILES)
+
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    print("Starting data generation...")
+
+    for class_name, pattern in PATTERNS.items():
+        class_dir = os.path.join(OUTPUT_DIR, class_name)
+        os.makedirs(class_dir, exist_ok=True)
+        num_samples = SAMPLES_PER_CLASS.get(class_name, DEFAULT_SAMPLES_PER_CLASS)
+        print(f"- {class_name}: generating {num_samples} samples")
+
+        for i in range(num_samples):
+            sample = generate_sample(horns, backgrounds, class_name, pattern)
+            outfile = os.path.join(class_dir, f"{class_name}_{i}.wav")
+            sample.set_channels(1).set_frame_rate(SAMPLE_RATE).export(outfile, format="wav")
+
+    print("Generation complete.")
+
+
+if __name__ == "__main__":
+    main()
