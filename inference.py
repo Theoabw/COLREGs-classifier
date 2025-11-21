@@ -6,6 +6,7 @@ import sys
 import torch
 import torch.nn as nn
 import torchaudio
+import soundfile as sf
 
 # -----------------------------
 # Configuration
@@ -57,10 +58,17 @@ class SimpleCNN(nn.Module):
 # -----------------------------
 # Preprocessing
 # -----------------------------
+def safe_load_audio(path: str):
+    """Load audio without torchcodec (uses soundfile)."""
+    data, sr = sf.read(path, dtype="float32", always_2d=True)
+    waveform = torch.from_numpy(data.T)  # (channels, samples)
+    return waveform, sr
+
+
 def preprocess_audio(audio_path: str) -> torch.Tensor:
     """Load audio and return mel spectrogram tensor ready for the model."""
     try:
-        waveform, sr = torchaudio.load(audio_path)
+        waveform, sr = safe_load_audio(audio_path)
     except Exception as exc:
         print(f"Error: Could not load file {audio_path}. {exc}")
         sys.exit(1)

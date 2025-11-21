@@ -8,6 +8,7 @@ import torch.nn as nn
 import torch.optim as optim
 import torchaudio
 from torch.utils.data import DataLoader, Dataset, random_split
+import soundfile as sf
 
 # -----------------------------
 # Configuration
@@ -22,6 +23,16 @@ TARGET_SAMPLE_RATE = 22_050
 MAX_DURATION_SEC = 20
 MAX_SAMPLES = TARGET_SAMPLE_RATE * MAX_DURATION_SEC
 NUM_WORKERS = 0  # Increase if your environment supports it
+
+
+def safe_load_audio(path: str) -> Tuple[torch.Tensor, int]:
+    """
+    Load audio while avoiding torchcodec (Python 3.13). Uses soundfile directly.
+    """
+    data, sr = sf.read(path, dtype="float32", always_2d=True)
+    # soundfile returns shape (num_samples, num_channels); transpose to (channels, samples)
+    waveform = torch.from_numpy(data.T)
+    return waveform, sr
 
 
 # -----------------------------
@@ -67,7 +78,7 @@ class ColregsDataset(Dataset):
         audio_path = self.files[idx]
         label = self.labels[idx]
 
-        waveform, sr = torchaudio.load(audio_path)
+        waveform, sr = safe_load_audio(audio_path)
 
         if sr != TARGET_SAMPLE_RATE:
             resampler = torchaudio.transforms.Resample(sr, TARGET_SAMPLE_RATE)
