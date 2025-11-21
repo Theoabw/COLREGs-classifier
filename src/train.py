@@ -28,38 +28,42 @@ class ColregsDataset(Dataset):
         if not self.root_dir.exists():
             raise RuntimeError(f"Dataset folder not found: {self.root_dir}")
 
-        self.files: List[Path] = []
-        self.labels: List[int] = []
-        self.class_to_idx = {}
-
-        class_dirs = sorted(d for d in self.root_dir.iterdir() if d.is_dir())
-        if not class_dirs:
-            raise RuntimeError(f"No class folders found in {self.root_dir}")
-
-        for idx, class_dir in enumerate(class_dirs):
-            self.class_to_idx[class_dir.name] = idx
-            wav_files = sorted(class_dir.glob("*.wav"))
-            self.files.extend(wav_files)
-            self.labels.extend([idx] * len(wav_files))
-
+        self.files = sorted(self.root_dir.glob("*.wav"))
         if not self.files:
-            raise RuntimeError(f"No .wav files found under {self.root_dir}")
+            raise RuntimeError(f"No .wav files found in {self.root_dir}")
 
-        self.idx_to_class = {v: k for k, v in self.class_to_idx.items()}
+        # Hardcoded classes 0-11
+        self.num_classes = 12
+        self.idx_to_class = {i: str(i) for i in range(self.num_classes)}
 
 
 
     def __len__(self) -> int:
         return len(self.files)
 
-    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, int]:
+    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
         audio_path = self.files[idx]
-        label = self.labels[idx]
+        filename = audio_path.name
+        
+        # Parse "sample_X_labels_1_9.wav"
+        if "labels" in filename:
+            label_part = filename.split("labels_")[1].replace(".wav", "")
+            if len(label_part) == 0:
+                indices = []
+            else:
+                indices = [int(x) for x in label_part.split("_")]
+        else:
+            indices = [0] # Default to background
+
+        target = torch.zeros(self.num_classes, dtype=torch.float32)
+        for class_idx in indices:
+            if 0 <= class_idx < self.num_classes:
+                target[class_idx] = 1.0
 
         waveform, sr = safe_load_audio(audio_path)
         waveform = ensure_mono_and_length(waveform, sr)
 
-        return waveform, label
+        return waveform, target
 
 
 # -----------------------------
@@ -70,7 +74,7 @@ def train(args: argparse.Namespace) -> None:
     print(f"Training on: {device}")
 
     full_dataset = ColregsDataset(args.data_dir)
-    print(f"Found {len(full_dataset.class_to_idx)} classes. Starting training...")
+    print(f"Found {len(full_dataset)} samples. Starting training...")
     train_size = int(0.8 * len(full_dataset))
     val_size = len(full_dataset) - train_size
     train_dataset, val_dataset = random_split(full_dataset, [train_size, val_size])
@@ -95,10 +99,10 @@ def train(args: argparse.Namespace) -> None:
         persistent_workers=True if NUM_WORKERS > 0 else False,
     )
 
-    num_classes = len(full_dataset.class_to_idx)
+    num_classes = full_dataset.num_classes
     model = AudioResNet(num_classes=num_classes).to(device)
 
-    criterion = nn.CrossEntropyLoss()
+    criterion = nn.BCEWithLogitsLoss()
     optimizer = optim.Adam(model.parameters(), lr=args.lr)
     scheduler = optim.lr_scheduler.ReduceLROnPlateau(
         optimizer, mode="min", factor=0.5, patience=3
@@ -120,8 +124,11 @@ def train(args: argparse.Namespace) -> None:
             optimizer.step()
 
             running_loss += loss.item()
-            _, predicted = torch.max(outputs.data, 1)
-            total += labels.size(0)
+            
+            # Multi-label accuracy (threshold 0.5)
+            probs = torch.sigmoid(outputs)
+            predicted = (probs > 0.5).float()
+            total += labels.size(0) * labels.size(1) # Total number of labels
             correct += (predicted == labels).sum().item()
 
         train_loss = running_loss / max(1, len(train_loader))
@@ -137,8 +144,10 @@ def train(args: argparse.Namespace) -> None:
                 outputs = model(inputs)
                 loss = criterion(outputs, labels)
                 val_loss += loss.item()
-                _, predicted = torch.max(outputs.data, 1)
-                val_total += labels.size(0)
+                
+                probs = torch.sigmoid(outputs)
+                predicted = (probs > 0.5).float()
+                val_total += labels.size(0) * labels.size(1)
                 val_correct += (predicted == labels).sum().item()
 
         val_loss = val_loss / max(1, len(val_loader))
@@ -169,8 +178,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--data_dir",
         type=Path,
-        default=root / "dataset_output",
-        help="Folder containing class subfolders of .wav files",
+        default=root / "dataset_multilabel",
+        help="Folder containing .wav files with labels in filename",
     )
     parser.add_argument(
         "--output_dir",

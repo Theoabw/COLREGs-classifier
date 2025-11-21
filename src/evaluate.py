@@ -22,20 +22,10 @@ def load_mapping(mapping_path: Path) -> Dict[int, str]:
     return {int(k): v for k, v in raw.items()}
 
 
-def remap_labels(
-    dataset: ColregsDataset, labels: torch.Tensor, mapping_name_to_idx: Dict[str, int]
-) -> torch.Tensor:
-    """Convert dataset label indices into the model's expected ordering."""
-    remapped: List[int] = []
-    for idx in labels.tolist():
-        class_name = dataset.idx_to_class[idx]
-        if class_name not in mapping_name_to_idx:
-            raise KeyError(
-                f"Class '{class_name}' missing from class_mapping.json. "
-                "Did you train with a different taxonomy?"
-            )
-        remapped.append(mapping_name_to_idx[class_name])
-    return torch.tensor(remapped, device=labels.device)
+    # No remapping needed for multi-label with fixed indices 0-11
+    # But if we wanted to be safe, we could check existence.
+    # For now, we assume the model and dataset use the same 0-11 mapping.
+    return labels
 
 
 def evaluate(args: argparse.Namespace) -> None:
@@ -62,17 +52,19 @@ def evaluate(args: argparse.Namespace) -> None:
         for inputs, labels in dataloader:
             inputs = inputs.to(device)
             labels = labels.to(device)
-            mapped_labels = remap_labels(dataset, labels, name_to_idx)
-
             outputs = model(inputs)
-            preds = torch.argmax(outputs, dim=1)
+            probs = torch.sigmoid(outputs)
+            preds = (probs > 0.5).float()
 
             total += labels.size(0)
-            correct += (preds == mapped_labels).sum().item()
+            # Exact match ratio: all labels must match for a sample to be correct
+            # This is a harsh metric but good for verification
+            matches = (preds == labels).all(dim=1)
+            correct += matches.sum().item()
 
     accuracy = 100 * correct / max(1, total)
     print(f"Evaluated {total} samples")
-    print(f"Overall accuracy: {accuracy:.2f}%")
+    print(f"Exact Match Accuracy: {accuracy:.2f}%")
 
 
 def parse_args() -> argparse.Namespace:
@@ -81,7 +73,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--data_dir",
         type=Path,
-        default=root / "dataset_output",
+        default=root / "dataset_multilabel",
         help="Labeled dataset folder (class subdirectories of WAV files)",
     )
     parser.add_argument(

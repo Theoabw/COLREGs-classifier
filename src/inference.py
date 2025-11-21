@@ -41,7 +41,7 @@ def humanize_label(raw_label: str) -> str:
     return friendly.title() if friendly else raw_label
 
 
-def predict(audio_path: Path, model_path: Path, mapping_path: Path) -> None:
+def predict(audio_path: Path, model_path: Path, mapping_path: Path, threshold: float = 0.3) -> None:
     if not audio_path.exists():
         print(f"Error: {audio_path} does not exist.")
         sys.exit(2)
@@ -63,16 +63,24 @@ def predict(audio_path: Path, model_path: Path, mapping_path: Path) -> None:
 
     with torch.no_grad():
         output = model(input_tensor)
-        probabilities = torch.nn.functional.softmax(output, dim=1)
-        confidence, predicted_idx = torch.max(probabilities, 1)
-
-    class_idx_str = str(predicted_idx.item())
-    predicted_label = idx_to_class.get(class_idx_str, "Unknown")
+        probabilities = torch.sigmoid(output).squeeze() # (num_classes,)
 
     print(f"Processing: {audio_path}")
     print("---------------------------------------")
-    print(f"DETECTED SIGNAL: {humanize_label(predicted_label)}")
-    print(f"CONFIDENCE: {confidence.item() * 100:.1f}%")
+    
+    detected = []
+    for idx, prob in enumerate(probabilities):
+        if prob > threshold:
+            class_str = str(idx)
+            label = idx_to_class.get(class_str, "Unknown")
+            detected.append((label, prob.item()))
+            
+    if not detected:
+        print("NO SIGNAL DETECTED (Background)")
+    else:
+        for label, conf in detected:
+            print(f"DETECTED: {humanize_label(label)} ({conf*100:.1f}%)")
+            
     print("---------------------------------------")
 
 
@@ -92,12 +100,18 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="Path to class_mapping.json",
     )
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=0.3,
+        help="Confidence threshold for detection (default: 0.3)",
+    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
-    predict(Path(args.input_file), args.model_path, args.mapping_path)
+    predict(Path(args.input_file), args.model_path, args.mapping_path, args.threshold)
 
 
 if __name__ == "__main__":
