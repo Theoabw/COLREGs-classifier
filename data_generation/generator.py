@@ -1,14 +1,15 @@
-import os
+from __future__ import annotations
+
 import random
+from pathlib import Path
 from typing import Dict, List, Sequence
 
 from pydub import AudioSegment
 
-# -----------------------------
-# Configuration
-# -----------------------------
-SOURCE_DIR = "source_audio"
-OUTPUT_DIR = "dataset_output"
+BASE_DIR = Path(__file__).resolve().parent
+SOURCE_DIR = BASE_DIR / "source_audio"
+OUTPUT_DIR = BASE_DIR.parent / "dataset_output"
+
 # Per-class sample counts to balance data (background dominates real world).
 SAMPLES_PER_CLASS: Dict[str, int] = {
     "0_background": 600,
@@ -49,8 +50,8 @@ def load_audio_files(filenames: Sequence[str]) -> List[AudioSegment]:
     """Load audio files from SOURCE_DIR, raising a helpful error if missing."""
     tracks: List[AudioSegment] = []
     for name in filenames:
-        path = os.path.join(SOURCE_DIR, name)
-        if not os.path.exists(path):
+        path = SOURCE_DIR / name
+        if not path.exists():
             raise FileNotFoundError(
                 f"Missing source audio: {path}. Place the WAV file in {SOURCE_DIR}."
             )
@@ -129,19 +130,21 @@ def main() -> None:
     horns = load_audio_files(HORN_FILES)
     backgrounds = load_audio_files(BACKGROUND_FILES)
 
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-    print("Starting data generation...")
+    OUTPUT_DIR.mkdir(exist_ok=True, parents=True)
+    print(f"Starting data generation into {OUTPUT_DIR} ...")
 
     for class_name, pattern in PATTERNS.items():
-        class_dir = os.path.join(OUTPUT_DIR, class_name)
-        os.makedirs(class_dir, exist_ok=True)
+        class_dir = OUTPUT_DIR / class_name
+        class_dir.mkdir(exist_ok=True)
         num_samples = SAMPLES_PER_CLASS.get(class_name, DEFAULT_SAMPLES_PER_CLASS)
         print(f"- {class_name}: generating {num_samples} samples")
 
         for i in range(num_samples):
             sample = generate_sample(horns, backgrounds, class_name, pattern)
-            outfile = os.path.join(class_dir, f"{class_name}_{i}.wav")
-            sample.set_channels(1).set_frame_rate(SAMPLE_RATE).export(outfile, format="wav")
+            outfile = class_dir / f"{class_name}_{i}.wav"
+            sample.set_channels(1).set_frame_rate(SAMPLE_RATE).export(
+                outfile, format="wav"
+            )
 
     print("Generation complete.")
 

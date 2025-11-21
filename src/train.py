@@ -1,0 +1,194 @@
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import List, Tuple
+
+import torch
+import torch.nn as nn
+import torch.optim as optim
+import torchaudio
+from torch.utils.data import DataLoader, Dataset, random_split
+
+from model import AudioResNet
+from utils import TARGET_SAMPLE_RATE, repo_root, safe_load_audio, ensure_mono_and_length
+
+BATCH_SIZE = 128
+LEARNING_RATE = 0.001
+NUM_WORKERS = 8  # Increased for 4090
+
+
+# -----------------------------
+# Dataset
+# -----------------------------
+class ColregsDataset(Dataset):
+    def __init__(self, root_dir: Path):
+        self.root_dir = Path(root_dir)
+        if not self.root_dir.exists():
+            raise RuntimeError(f"Dataset folder not found: {self.root_dir}")
+
+        self.files: List[Path] = []
+        self.labels: List[int] = []
+        self.class_to_idx = {}
+
+        class_dirs = sorted(d for d in self.root_dir.iterdir() if d.is_dir())
+        if not class_dirs:
+            raise RuntimeError(f"No class folders found in {self.root_dir}")
+
+        for idx, class_dir in enumerate(class_dirs):
+            self.class_to_idx[class_dir.name] = idx
+            wav_files = sorted(class_dir.glob("*.wav"))
+            self.files.extend(wav_files)
+            self.labels.extend([idx] * len(wav_files))
+
+        if not self.files:
+            raise RuntimeError(f"No .wav files found under {self.root_dir}")
+
+        self.idx_to_class = {v: k for k, v in self.class_to_idx.items()}
+
+
+
+    def __len__(self) -> int:
+        return len(self.files)
+
+    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, int]:
+        audio_path = self.files[idx]
+        label = self.labels[idx]
+
+        waveform, sr = safe_load_audio(audio_path)
+        waveform = ensure_mono_and_length(waveform, sr)
+
+        return waveform, label
+
+
+# -----------------------------
+# Training
+# -----------------------------
+def train(args: argparse.Namespace) -> None:
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Training on: {device}")
+
+    full_dataset = ColregsDataset(args.data_dir)
+    print(f"Found {len(full_dataset.class_to_idx)} classes. Starting training...")
+    train_size = int(0.8 * len(full_dataset))
+    val_size = len(full_dataset) - train_size
+    train_dataset, val_dataset = random_split(full_dataset, [train_size, val_size])
+
+    # Apply augmentation only to training set
+    # train_dataset = AugmentedDataset(train_dataset) # Augmentation is now in the model
+
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=args.batch_size,
+        shuffle=True,
+        num_workers=NUM_WORKERS,
+        pin_memory=True,
+        persistent_workers=True if NUM_WORKERS > 0 else False,
+    )
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=args.batch_size,
+        shuffle=False,
+        num_workers=NUM_WORKERS,
+        pin_memory=True,
+        persistent_workers=True if NUM_WORKERS > 0 else False,
+    )
+
+    num_classes = len(full_dataset.class_to_idx)
+    model = AudioResNet(num_classes=num_classes).to(device)
+
+    criterion = nn.CrossEntropyLoss()
+    optimizer = optim.Adam(model.parameters(), lr=args.lr)
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode="min", factor=0.5, patience=3
+    )
+
+    for epoch in range(args.epochs):
+        model.train()
+        running_loss = 0.0
+        correct = 0
+        total = 0
+
+        for inputs, labels in train_loader:
+            inputs, labels = inputs.to(device), labels.to(device)
+
+            optimizer.zero_grad()
+            outputs = model(inputs)
+            loss = criterion(outputs, labels)
+            loss.backward()
+            optimizer.step()
+
+            running_loss += loss.item()
+            _, predicted = torch.max(outputs.data, 1)
+            total += labels.size(0)
+            correct += (predicted == labels).sum().item()
+
+        train_loss = running_loss / max(1, len(train_loader))
+        train_acc = 100 * correct / max(1, total)
+
+        model.eval()
+        val_correct = 0
+        val_total = 0
+        val_loss = 0.0
+        with torch.no_grad():
+            for inputs, labels in val_loader:
+                inputs, labels = inputs.to(device), labels.to(device)
+                outputs = model(inputs)
+                loss = criterion(outputs, labels)
+                val_loss += loss.item()
+                _, predicted = torch.max(outputs.data, 1)
+                val_total += labels.size(0)
+                val_correct += (predicted == labels).sum().item()
+
+        val_loss = val_loss / max(1, len(val_loader))
+        val_acc = 100 * val_correct / max(1, val_total)
+
+        print(
+            f"Epoch {epoch + 1}/{args.epochs} | "
+            f"Loss: {train_loss:.4f} | Acc: {train_acc:.2f}% | "
+            f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc:.2f}%"
+        )
+
+        scheduler.step(val_loss)
+
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    model_path = args.output_dir / "colregs_model.pth"
+    torch.save(model.state_dict(), model_path)
+    print(f"Model saved to {model_path}")
+
+    mapping_path = args.output_dir / "class_mapping.json"
+    with mapping_path.open("w", encoding="utf-8") as fh:
+        json.dump(full_dataset.idx_to_class, fh)
+    print(f"Class mapping saved to {mapping_path}")
+
+
+def parse_args() -> argparse.Namespace:
+    root = repo_root()
+    parser = argparse.ArgumentParser(description="Train COLREGs horn classifier")
+    parser.add_argument(
+        "--data_dir",
+        type=Path,
+        default=root / "dataset_output",
+        help="Folder containing class subfolders of .wav files",
+    )
+    parser.add_argument(
+        "--output_dir",
+        type=Path,
+        default=root / "model_artifacts",
+        help="Where to write colregs_model.pth and class_mapping.json",
+    )
+    parser.add_argument("--epochs", type=int, default=50, help="Number of training epochs")
+    parser.add_argument(
+        "--batch-size",
+        dest="batch_size",
+        type=int,
+        default=BATCH_SIZE,
+        help="Batch size used by DataLoader",
+    )
+    parser.add_argument("--lr", type=float, default=LEARNING_RATE, help="Learning rate")
+    return parser.parse_args()
+
+
+if __name__ == "__main__":
+    train(parse_args())

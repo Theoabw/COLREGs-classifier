@@ -1,9 +1,11 @@
-import os
+from __future__ import annotations
+
+from pathlib import Path
+
 import numpy as np
 from scipy.io.wavfile import write
 
-# --- CONFIGURATION ---
-OUTPUT_DIR = "source_audio"
+OUTPUT_DIR = Path(__file__).resolve().parent / "source_audio"
 SAMPLE_RATE = 22050
 DURATION_HORN = 10.0
 DURATION_BG = 20.0
@@ -32,13 +34,12 @@ def apply_fade(audio_data, fade_duration=0.1):
 
 def save_wav(filename, data):
     # Normalize to 16-bit PCM range (-32768 to 32767)
-    # Safety check: prevents clipping if math goes > 1.0
     max_val = np.max(np.abs(data))
     if max_val > 0:
         data = data / max_val
 
     normalized = np.int16(data * 32767)
-    filepath = os.path.join(OUTPUT_DIR, filename)
+    filepath = OUTPUT_DIR / filename
     write(filepath, SAMPLE_RATE, normalized)
     print(f"Created clean file: {filepath}")
 
@@ -76,16 +77,14 @@ def generate_noise(duration):
 
 # --- MAIN ---
 if __name__ == "__main__":
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # 1. Create Horns
     horn_low = generate_horn(freq=90, duration=DURATION_HORN)
     save_wav("horn_1.wav", horn_low)
 
     horn_high = generate_horn(freq=350, duration=DURATION_HORN)
     save_wav("horn_2.wav", horn_high)
 
-    # 2. Create Background
     bg_noise = generate_noise(duration=DURATION_BG)
     save_wav("sea_wind.wav", bg_noise)
 

@@ -1,11 +1,11 @@
-import os
+from __future__ import annotations
+
+from pathlib import Path
+
 from pydub import AudioSegment
 from pydub.generators import Sine, WhiteNoise
 
-# -----------------------------
-# Configuration
-# -----------------------------
-OUTPUT_DIR = "source_audio"
+OUTPUT_DIR = Path(__file__).resolve().parent / "source_audio"
 SAMPLE_RATE = 22_050
 
 
@@ -14,13 +14,13 @@ def save_safe_wav(audio_seg: AudioSegment, filename: str) -> None:
     audio_seg = audio_seg.fade_out(200)
     silence = AudioSegment.silent(duration=500, frame_rate=SAMPLE_RATE)
     final_seg = audio_seg + silence
-    out_path = os.path.join(OUTPUT_DIR, filename)
+    out_path = OUTPUT_DIR / filename
     final_seg.set_frame_rate(SAMPLE_RATE).set_channels(1).export(out_path, format="wav")
     print(f"Created: {out_path} (Duration: {len(final_seg) / 1000:.2f}s)")
 
 
-if __name__ == "__main__":
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
+def main() -> None:
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     print("Generating clean source files...")
 
     # Deep ship horn ~90Hz with harmonic
@@ -40,3 +40,7 @@ if __name__ == "__main__":
     save_safe_wav(noise, "sea_wind.wav")
 
     print("Done. Files are guaranteed click-free.")
+
+
+if __name__ == "__main__":
+    main()
