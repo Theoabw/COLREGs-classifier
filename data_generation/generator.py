@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+import shutil
 from pathlib import Path
 from typing import Dict, List, Sequence
 
@@ -17,13 +18,10 @@ SAMPLES_PER_CLASS: Dict[str, int] = {
 DEFAULT_SAMPLES_PER_CLASS = 200
 SAMPLE_RATE = 22_050
 
-# If you add more horn or background files, list them here.
-HORN_FILES: Sequence[str] = [
+# If you add more horn files, use the "horn_*.wav" naming convention.
+DEFAULT_HORN_FILES: Sequence[str] = [
     "horn_1.wav",
     "horn_2.wav",
-]
-BACKGROUND_FILES: Sequence[str] = [
-    "sea_wind.wav",
 ]
 
 # S = Short (about 1s), L = Long (about 5-6s), G = Gap (about 1s).
@@ -60,6 +58,33 @@ def load_audio_files(filenames: Sequence[str]) -> List[AudioSegment]:
         except Exception as exc:  # pragma: no cover - defensive diagnostics
             raise RuntimeError(f"Failed to load audio file: {path}") from exc
     return tracks
+
+
+def discover_horn_files() -> List[str]:
+    """
+    Return all WAV files in source_audio that start with 'horn'.
+    Falls back to DEFAULT_HORN_FILES if discovery finds nothing.
+    """
+    candidates = sorted(SOURCE_DIR.glob("horn*.wav"))
+    horns = [p.name for p in candidates]
+    if horns:
+        return horns
+    # Fallback to defaults for compatibility
+    return list(DEFAULT_HORN_FILES)
+
+
+def discover_background_files() -> List[str]:
+    """
+    Return all WAV files in source_audio that do NOT start with 'horn'.
+    This allows dropping any ambient/noise WAVs in the folder without editing code.
+    """
+    candidates = sorted(SOURCE_DIR.glob("*.wav"))
+    backgrounds = [p.name for p in candidates if not p.name.lower().startswith("horn")]
+    if not backgrounds:
+        raise RuntimeError(
+            f"No background WAV files found in {SOURCE_DIR} (files not starting with 'horn')."
+        )
+    return backgrounds
 
 
 def get_random_slice(audio: AudioSegment, duration_ms: int) -> AudioSegment:
@@ -127,11 +152,13 @@ def generate_sample(
 # Main script
 # -----------------------------
 def main() -> None:
-    horns = load_audio_files(HORN_FILES)
-    backgrounds = load_audio_files(BACKGROUND_FILES)
+    horns = load_audio_files(discover_horn_files())
+    backgrounds = load_audio_files(discover_background_files())
 
+    if OUTPUT_DIR.exists():
+        shutil.rmtree(OUTPUT_DIR)
     OUTPUT_DIR.mkdir(exist_ok=True, parents=True)
-    print(f"Starting data generation into {OUTPUT_DIR} ...")
+    print(f"Starting data generation into {OUTPUT_DIR} (old data cleared) ...")
 
     for class_name, pattern in PATTERNS.items():
         class_dir = OUTPUT_DIR / class_name

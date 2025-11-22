@@ -23,16 +23,26 @@ def main() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     print("Generating clean source files...")
 
-    # Deep ship horn ~90Hz with harmonic
+    # 1. Deep ship horn ~90Hz (Large Vessel)
     tone_base = Sine(90).to_audio_segment(duration=10_000)
     tone_harmonic = Sine(180).to_audio_segment(duration=10_000).apply_gain(-10)
     horn_low = tone_base.overlay(tone_harmonic)
-    horn_low = horn_low.apply_gain(10).apply_gain(-10)  # Mild distortion for realism
-    save_safe_wav(horn_low, "horn_1.wav")
+    horn_low = horn_low.apply_gain(10).apply_gain(-10)  # Mild distortion
+    save_safe_wav(horn_low, "horn_synthetic_1_low.wav")
 
-    # Smaller vessel horn ~300Hz
+    # 2. High pitch horn ~300Hz (Small Vessel)
     tone_high = Sine(300).to_audio_segment(duration=10_000)
-    save_safe_wav(tone_high, "horn_2.wav")
+    save_safe_wav(tone_high, "horn_synthetic_2_high.wav")
+
+    # 3. Medium pitch horn ~200Hz (Medium Vessel)
+    tone_mid = Sine(200).to_audio_segment(duration=10_000)
+    save_safe_wav(tone_mid, "horn_synthetic_3_mid.wav")
+
+    # 4. Two-tone chord (Complex/Modern Horn)
+    tone_chord = Sine(150).to_audio_segment(duration=10_000).overlay(
+        Sine(180).to_audio_segment(duration=10_000)
+    )
+    save_safe_wav(tone_chord, "horn_synthetic_4_chord.wav")
 
     # Background: wind/sea style noise
     noise = WhiteNoise().to_audio_segment(duration=20_000)

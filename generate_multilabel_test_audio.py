@@ -20,7 +20,8 @@ SAMPLE_RATE = 22_050
 NUM_TEST_SAMPLES = 20
 
 # Source files
-HORN_FILES = ["horn_1.wav", "horn_2.wav"]
+# Avoid horn_1/horn_2 for test data to prevent overlap with training horns
+HORN_FILES = ["horn_3.wav", "horn_4.wav", "horn_5.wav"]
 BACKGROUND_FILES = ["sea_wind.wav"]
 
 # Patterns

@@ -1,14 +1,1 @@
-{
-    "0": "0_background",
-    "1": "1_alter_starboard",
-    "2": "2_alter_port",
-    "3": "3_astern",
-    "4": "4_turn_starboard",
-    "5": "5_turn_port",
-    "6": "6_doubt_danger",
-    "7": "7_underway",
-    "8": "8_nuc_maneuver",
-    "9": "9_overtake_stbd",
-    "10": "10_overtake_port",
-    "11": "11_agree_overtake"
-}
+{"0": "0_background", "1": "1_alter_starboard", "2": "2_alter_port", "3": "3_astern", "4": "4_turn_starboard", "5": "5_turn_port", "6": "6_doubt_danger", "7": "7_underway", "8": "8_nuc_maneuver", "9": "9_overtake_stbd", "10": "10_overtake_port", "11": "11_agree_overtake"}

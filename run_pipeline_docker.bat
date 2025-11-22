@@ -33,16 +33,23 @@ if not "%PLATFORM%"=="" (
   set "RUN_PLATFORM_ARG=--platform %PLATFORM%"
 )
 
-if %BUILD_IMAGE%==1 (
-  echo Building Docker image (%IMAGE_NAME%)...
-  docker build %BUILD_PLATFORM_ARG% %BUILD_BASE_ARG% -t %IMAGE_NAME% .
-) else (
-  docker image inspect %IMAGE_NAME% >nul 2>nul
-  if errorlevel 1 (
-    echo Image %IMAGE_NAME% not found. Building...
-    docker build %BUILD_PLATFORM_ARG% %BUILD_BASE_ARG% -t %IMAGE_NAME% .
-  )
+if %BUILD_IMAGE%==1 goto :DoBuild
+docker image inspect %IMAGE_NAME% >nul 2>nul
+if errorlevel 1 (
+  echo Image %IMAGE_NAME% not found. Building...
+  goto :DoBuild
 )
+goto :SkipBuild
+
+:DoBuild
+echo Building Docker image (%IMAGE_NAME%)...
+docker build %BUILD_PLATFORM_ARG% %BUILD_BASE_ARG% --build-arg USER_ID=1000 --build-arg GROUP_ID=1000 -t %IMAGE_NAME% .
+if errorlevel 1 (
+  echo Docker build failed.
+  exit /b 1
+)
+
+:SkipBuild
 
 REM Detect GPU support: try --gpus, fall back to --runtime=nvidia
 where nvidia-smi >nul 2>nul
@@ -73,6 +80,7 @@ echo Running pipeline inside Docker (image: %IMAGE_NAME%)...
 docker run --rm -it %GPU_FLAG% %RUN_PLATFORM_ARG% ^
   -v "%HOST_PWD%:/workspace" ^
   -w /workspace ^
+  --shm-size=8g ^
   --entrypoint python ^
   %IMAGE_NAME% ^
   src/run_full_pipeline.py %*

@@ -30,6 +30,11 @@ if [ "${BUILD_IMAGE}" -eq 1 ] || ! docker image inspect "${IMAGE_NAME}" >/dev/nu
   if [ -n "${BASE_IMAGE}" ]; then
     build_cmd+=(--build-arg "BASE_IMAGE=${BASE_IMAGE}")
   fi
+  
+  # Pass host UID/GID to avoid root-owned files on Linux
+  build_cmd+=(--build-arg "USER_ID=$(id -u)")
+  build_cmd+=(--build-arg "GROUP_ID=$(id -g)")
+  
   build_cmd+=(.)
   "${build_cmd[@]}"
 fi
@@ -66,5 +71,5 @@ fi
 if [ "${#GPU_FLAG[@]}" -gt 0 ]; then
   run_args+=("${GPU_FLAG[@]}")
 fi
-run_args+=(-v "${HOST_PWD}:/workspace" -w /workspace --entrypoint python "${IMAGE_NAME}" src/run_full_pipeline.py)
+run_args+=(-v "${HOST_PWD}:/workspace" -w /workspace --shm-size=8g --entrypoint python "${IMAGE_NAME}" src/run_full_pipeline.py)
 docker run "${run_args[@]}" "${PIPELINE_ARGS[@]}"

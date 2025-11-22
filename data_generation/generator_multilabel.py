@@ -3,6 +3,7 @@ Multi-Vessel Synthetic Data Generator for COLREGs.
 Generates audio scenes with 1-3 overlapping vessel signals using physics-based perturbations.
 """
 import random
+import shutil
 from pathlib import Path
 from typing import Dict, List, Sequence, Tuple
 
@@ -18,8 +19,7 @@ SAMPLE_RATE = 22_050
 TOTAL_SAMPLES = 5000
 
 # Source files
-HORN_FILES = ["horn_1.wav", "horn_2.wav"]
-BACKGROUND_FILES = ["sea_wind.wav"]
+DEFAULT_HORN_FILES = ["horn_synthetic_1_low.wav", "horn_synthetic_2_high.wav"]
 
 # Patterns (S=Short, L=Long, G=Gap, G2=Long Gap)
 PATTERNS: Dict[int, List[str]] = {
@@ -45,6 +45,32 @@ def load_audio_files(filenames: Sequence[str]) -> List[AudioSegment]:
             raise FileNotFoundError(f"Missing source audio: {path}")
         tracks.append(AudioSegment.from_file(path))
     return tracks
+
+
+def discover_background_files() -> List[str]:
+    """
+    Use all WAV files that do NOT start with 'horn' as potential background/noise.
+    This picks up any ambient files dropped into source_audio without code edits.
+    """
+    candidates = sorted(SOURCE_DIR.glob("*.wav"))
+    backgrounds = [p.name for p in candidates if not p.name.lower().startswith("horn")]
+    if not backgrounds:
+        raise RuntimeError(
+            f"No background WAV files found in {SOURCE_DIR} (files not starting with 'horn')."
+        )
+    return backgrounds
+
+
+def discover_horn_files() -> List[str]:
+    """
+    Use all WAV files starting with 'horn' as ship sources.
+    Falls back to DEFAULT_HORN_FILES if discovery is empty.
+    """
+    candidates = sorted(SOURCE_DIR.glob("horn*.wav"))
+    horns = [p.name for p in candidates]
+    if horns:
+        return horns
+    return list(DEFAULT_HORN_FILES)
 
 def get_random_slice(audio: AudioSegment, duration_ms: int) -> AudioSegment:
     if len(audio) <= duration_ms:
@@ -160,11 +186,13 @@ def generate_scene(
 
 def main():
     random.seed(SEED)
-    horns = load_audio_files(HORN_FILES)
-    backgrounds = load_audio_files(BACKGROUND_FILES)
+    horns = load_audio_files(discover_horn_files())
+    backgrounds = load_audio_files(discover_background_files())
     
+    if OUTPUT_DIR.exists():
+        shutil.rmtree(OUTPUT_DIR)
     OUTPUT_DIR.mkdir(exist_ok=True, parents=True)
-    print(f"Generating {TOTAL_SAMPLES} samples into {OUTPUT_DIR}...")
+    print(f"Generating {TOTAL_SAMPLES} samples into {OUTPUT_DIR} (old data cleared)...")
     
     for i in range(TOTAL_SAMPLES):
         audio, filename = generate_scene(horns, backgrounds, i)

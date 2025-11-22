@@ -11,27 +11,72 @@ CNN-based COLREGs whistle classifier packaged for single-command inference + tra
 - `test_files/` – tiny WAVs the judges can mount for smoke tests.
 - `one_pager.pdf` – (not committed) add your own 1-page summary for submission.
 
+### Class Mappings
+The model classifies audio into one of 12 categories (0-11). Here is the meaning of each class:
+
+| ID | Class Name | Meaning / Signal |
+| :--- | :--- | :--- |
+| **0** | `background` | No whistle detected (background / ambient) |
+| **1** | `alter_starboard` | I am altering my course to STARBOARD |
+| **2** | `alter_port` | I am altering my course to PORT |
+| **3** | `astern` | Engines operating ASTERN propulsion |
+| **4** | `turn_starboard` | I intend to OVERTAKE on your STARBOARD side |
+| **5** | `turn_port` | I intend to OVERTAKE on your PORT side |
+| **6** | `doubt_danger` | I doubt your intentions — DANGER signal |
+| **7** | `underway` | I am underway and making way |
+| **8** | `nuc_maneuver` | I am a NUC vessel — MANEUVER WITH CAUTION |
+| **9** | `overtake_stbd` | Requesting to overtake on your STARBOARD side |
+| **10** | `overtake_port` | Requesting to overtake on your PORT side |
+| **11** | `agree_overtake` | Agreement: you may overtake as requested |
+
 ### Build
+The Docker build process is now platform-agnostic and handles file permissions automatically.
+
 ```bash
+# Linux / macOS
+./run_pipeline_docker.sh --build
+
+# Windows
+run_pipeline_docker.bat --build
+```
+
+Manual build (if needed):
+```bash
+# Linux (passes host UID/GID to fix permissions)
+docker build --build-arg USER_ID=$(id -u) --build-arg GROUP_ID=$(id -g) -t kongsberg_entry .
+
+# Windows / Mac
 docker build -t kongsberg_entry .
 ```
 
-CPU-only build (smaller pull; uses PyTorch CPU runtime):
-```bash
-docker build -t kongsberg_entry:cpu --build-arg BASE_IMAGE=pytorch/pytorch:2.6.0-runtime .
-```
-Apple Silicon / ARM hosts: force the CUDA image to build/run under emulation with `COLREGS_DOCKER_PLATFORM=linux/amd64` (all helper scripts honor it), e.g.:
-```bash
-COLREGS_DOCKER_PLATFORM=linux/amd64 docker build -t kongsberg_entry .
-```
-Helper scripts `run_pipeline_docker.sh`, `run_pipeline_docker.bat`, and `docker_pipeline_alias.sh` respect `COLREGS_IMAGE_NAME` (default `kongsberg_entry`), `COLREGS_BASE_IMAGE`, and `COLREGS_DOCKER_PLATFORM` so you can target CPU/GPU tags and cross-platform builds consistently.
-
 ### Platform Notes
-- Linux / macOS: run `./run_pipeline_docker.sh` (or `source docker_pipeline_alias.sh` for the `colregs_pipeline` function). Apple Silicon should export `COLREGS_DOCKER_PLATFORM=linux/amd64` for CUDA-based images.
-- Windows (Command Prompt / PowerShell): use `run_pipeline_docker.bat`. The same env vars work: set `COLREGS_IMAGE_NAME`, `COLREGS_BASE_IMAGE`, or `COLREGS_DOCKER_PLATFORM` before running.
-- WSL2: either use the Linux script inside WSL, or call the Windows `.bat` from Windows with the repo path mounted (the scripts already normalize the working directory for volume mounts).
+- **Linux**: The helper script `./run_pipeline_docker.sh` automatically passes your user ID to the container. This ensures that any files generated (datasets, models) are owned by you, not `root`.
+- **Windows**: Use `run_pipeline_docker.bat`. It defaults to a standard user ID (1000), which works seamlessly with Docker Desktop's file sharing.
+- **Apple Silicon**: The scripts automatically detect your architecture. If you need to force a specific platform (e.g., for CUDA emulation), set `COLREGS_DOCKER_PLATFORM=linux/amd64`.
+- **CPU Support**: The project is fully compatible with CPU-only environments (e.g., standard Linux servers). It automatically detects if a GPU is missing and falls back to CPU.
 
-### Inference (Priority #1)
+### Quick Start Aliases
+We provide convenient scripts for common tasks:
+
+**1. Train Pipeline (Generate -> Train)**
+```bash
+# Windows
+train_pipeline.bat
+
+# Linux / macOS
+./train_pipeline.sh
+```
+
+**2. Predict (Inference)**
+```bash
+# Windows
+predict.bat path\to\audio.wav
+
+# Linux / macOS
+./predict.sh path/to/audio.wav
+```
+
+### Inference (Manual)
 Mount the test folder and pass an input WAV path:
 ```bash
 docker run -v $(pwd)/test_files:/input kongsberg_entry /input/test_sample_1.wav
@@ -40,11 +85,13 @@ Output is always human readable:
 ```
 Processing: /input/test_sample_1.wav
 ---------------------------------------
-DETECTED SIGNAL: I am altering my course to STARBOARD
-CONFIDENCE: 98.5%
+DETECTED [Class 1]: I am altering my course to STARBOARD (98.5%) [0.0s-6.0s]
+Grad-CAM saved to: /visualizations/test_sample_1_class-1_alter_starboard_window0.png
 ---------------------------------------
 ```
 Use your own recordings the same way (`/input/<file>.wav`).
+
+**Visualizations**: The `predict` scripts automatically save Grad-CAM heatmaps to the `visualizations/` folder in your project root. These images show exactly which part of the spectrogram the model focused on.
 
 CLI knobs (for local runs: `python src/inference.py <file>.wav ...`):
 - `--threshold` (default 0.3) – per-class confidence cutoff.
@@ -82,7 +129,7 @@ Flags mirror `train.py` (`--model-path`, `--mapping-path`, `--batch-size`, `--nu
 
 ### Data Generation Story
 No public dataset was provided, so the `data_generation` folder is our “secret weapon”:
-1. `python data_generation/create_clean_sources.py` builds horn + sea-noise ingredients (fade-out fix applied).
+1. `python data_generation/create_clean_sources.py` builds 4 diverse synthetic horns (Low, High, Mid, Chord) + sea-noise ingredients.
 2. `python data_generation/generator_multilabel.py` creates 20s scenes with 0–3 vessels: realistic short/long/gap patterns, per-ship pitch/volume shifts, and random sea-noise backgrounds. Files are written to `dataset_multilabel/sample_<id>_labels_<c1>_<c2>.wav` (5k by default).
 3. Legacy single-signal pipeline remains in `data_generation/generator.py` / `dataset_output/` but the training loop targets the multi-label generator by default.
 Point `src/train.py` at `dataset_multilabel` to retrain from scratch.

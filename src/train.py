@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 from pathlib import Path
 from typing import List, Tuple
@@ -9,8 +10,8 @@ from typing import List, Tuple
 import torch
 import torch.nn as nn
 import torch.optim as optim
-import torchaudio
-from torch.utils.data import DataLoader, Dataset, random_split
+from torch import amp
+from torch.utils.data import ConcatDataset, DataLoader, Dataset, random_split
 
 from model import AudioResNet
 from utils import (
@@ -24,7 +25,8 @@ from utils import (
 
 BATCH_SIZE = 128
 LEARNING_RATE = 0.001
-NUM_WORKERS = 8  # Increased for 4090
+# Default to a moderate worker count for better GPU utilization; drop to 0 on constrained hosts
+DEFAULT_NUM_WORKERS = min(8, max(0, (os.cpu_count() or 4) // 2))
 TIME_SHIFT_MAX = int(TARGET_SAMPLE_RATE * 0.5)  # up to +/-0.5s shift
 DEFAULT_SEED = 42
 
@@ -155,6 +157,48 @@ def seed_worker(worker_id: int) -> None:
     random.seed(worker_seed)
 
 
+def build_combined_dataset(data_dirs: List[Path]) -> Dataset:
+    """Load one or more datasets and merge them, keeping class mappings intact."""
+    if not data_dirs:
+        raise RuntimeError("No dataset directories provided.")
+
+    datasets: List[ColregsDataset] = []
+    missing: List[Path] = []
+    for path in data_dirs:
+        if not path.exists():
+            missing.append(path)
+            continue
+        ds = ColregsDataset(path)
+        datasets.append(ds)
+
+    if missing:
+        missing_str = ", ".join(str(p) for p in missing)
+        raise RuntimeError(f"Dataset folder(s) not found: {missing_str}")
+    if not datasets:
+        raise RuntimeError("No datasets loaded; check your --data_dirs/--data_dir paths.")
+
+    # Ensure consistent class mappings across datasets
+    base_classes = datasets[0].class_names
+    for ds in datasets[1:]:
+        if ds.class_names != base_classes:
+            raise RuntimeError("Datasets have mismatched class sets; please align CLASS_NAMES.")
+
+    if len(datasets) == 1:
+        print(f"Loaded {len(datasets[0])} samples from {data_dirs[0]}")
+        return datasets[0]
+
+    combined = ConcatDataset(datasets)
+    combined.num_classes = datasets[0].num_classes  # type: ignore[attr-defined]
+    combined.idx_to_class = datasets[0].idx_to_class  # type: ignore[attr-defined]
+    combined.class_names = datasets[0].class_names  # type: ignore[attr-defined]
+
+    print("Loaded datasets:")
+    for ds, path in zip(datasets, data_dirs):
+        print(f" - {path}: {len(ds)} samples")
+    print(f"Total combined samples: {len(combined)}")
+    return combined
+
+
 # -----------------------------
 # Training
 # -----------------------------
@@ -163,8 +207,42 @@ def train(args: argparse.Namespace) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Training on: {device}")
 
-    full_dataset = ColregsDataset(args.data_dir)
-    print(f"Found {len(full_dataset)} samples. Starting training...")
+    if args.benchmark and device.type == "cuda":
+        # Non-deterministic but faster kernels on NVIDIA GPUs
+        torch.backends.cudnn.deterministic = False
+        torch.backends.cudnn.benchmark = True
+
+    amp_enabled = args.amp and device.type == "cuda"
+    amp_dtype = torch.float16 if args.amp_dtype == "fp16" else torch.bfloat16
+    use_scaler = amp_enabled and amp_dtype == torch.float16
+    scaler = amp.GradScaler(enabled=use_scaler)
+
+    data_dirs: List[Path] = []
+    if args.data_dir is not None:
+        data_dirs = [args.data_dir]
+    else:
+        data_dirs = args.data_dirs
+
+    # Optional: Cache data to a local directory (e.g. /tmp) to speed up I/O on Docker mounts
+    if args.cache_dir:
+        import shutil
+        print(f"Caching datasets to {args.cache_dir} for faster I/O...")
+        args.cache_dir.mkdir(parents=True, exist_ok=True)
+        cached_dirs = []
+        for d in data_dirs:
+            if not d.exists():
+                continue
+            # Create a unique subfolder for each dataset
+            dest = args.cache_dir / d.name
+            if dest.exists():
+                shutil.rmtree(dest)
+            shutil.copytree(d, dest)
+            cached_dirs.append(dest)
+        data_dirs = cached_dirs
+        print("Caching complete.")
+
+    full_dataset = build_combined_dataset(data_dirs)
+    print(f"Found {len(full_dataset)} samples across {len(data_dirs)} dataset(s). Starting training...")
     train_size = int(0.8 * len(full_dataset))
     val_size = len(full_dataset) - train_size
     train_dataset, val_dataset = random_split(full_dataset, [train_size, val_size])
@@ -173,13 +251,14 @@ def train(args: argparse.Namespace) -> None:
     train_dataset = AugmentedDataset(train_dataset)
     loader_generator = torch.Generator().manual_seed(args.seed)
 
+    num_workers = max(0, args.num_workers)
     train_loader = DataLoader(
         train_dataset,
         batch_size=args.batch_size,
         shuffle=True,
-        num_workers=NUM_WORKERS,
+        num_workers=num_workers,
         pin_memory=True,
-        persistent_workers=True if NUM_WORKERS > 0 else False,
+        persistent_workers=True if num_workers > 0 else False,
         worker_init_fn=seed_worker,
         generator=loader_generator,
     )
@@ -187,9 +266,9 @@ def train(args: argparse.Namespace) -> None:
         val_dataset,
         batch_size=args.batch_size,
         shuffle=False,
-        num_workers=NUM_WORKERS,
+        num_workers=num_workers,
         pin_memory=True,
-        persistent_workers=True if NUM_WORKERS > 0 else False,
+        persistent_workers=True if num_workers > 0 else False,
         worker_init_fn=seed_worker,
         generator=loader_generator,
     )
@@ -210,13 +289,20 @@ def train(args: argparse.Namespace) -> None:
         total = 0
 
         for inputs, labels in train_loader:
-            inputs, labels = inputs.to(device), labels.to(device)
+            inputs = inputs.to(device, non_blocking=True)
+            labels = labels.to(device, non_blocking=True)
 
-            optimizer.zero_grad()
-            outputs = model(inputs)
-            loss = criterion(outputs, labels)
-            loss.backward()
-            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            with amp.autocast("cuda", enabled=amp_enabled, dtype=amp_dtype):
+                outputs = model(inputs)
+                loss = criterion(outputs, labels)
+            if use_scaler:
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                optimizer.step()
 
             running_loss += loss.item()
             
@@ -235,9 +321,11 @@ def train(args: argparse.Namespace) -> None:
         val_loss = 0.0
         with torch.no_grad():
             for inputs, labels in val_loader:
-                inputs, labels = inputs.to(device), labels.to(device)
-                outputs = model(inputs)
-                loss = criterion(outputs, labels)
+                inputs = inputs.to(device, non_blocking=True)
+                labels = labels.to(device, non_blocking=True)
+                with amp.autocast("cuda", enabled=amp_enabled, dtype=amp_dtype):
+                    outputs = model(inputs)
+                    loss = criterion(outputs, labels)
                 val_loss += loss.item()
                 
                 probs = torch.sigmoid(outputs)
@@ -273,8 +361,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--data_dir",
         type=Path,
-        default=root / "dataset_multilabel",
-        help="Folder with WAV files (per-class subfolders or filenames containing labels)",
+        default=None,
+        help="Single dataset folder (per-class subfolders or filenames containing labels). Overrides --data_dirs if set.",
+    )
+    parser.add_argument(
+        "--data_dirs",
+        nargs="+",
+        type=Path,
+        default=[root / "dataset_multilabel", root / "dataset_output"],
+        help="One or more dataset folders to merge for training (default: multilabel + single-label).",
     )
     parser.add_argument(
         "--output_dir",
@@ -296,6 +391,36 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=DEFAULT_SEED,
         help="Random seed for reproducibility",
+    )
+    parser.add_argument(
+        "--num-workers",
+        dest="num_workers",
+        type=int,
+        default=DEFAULT_NUM_WORKERS,
+        help="DataLoader worker count (use 0 on low shared-memory setups)",
+    )
+    parser.add_argument(
+        "--no-amp",
+        dest="amp",
+        action="store_false",
+        help="Disable mixed precision training (enabled by default on CUDA).",
+    )
+    parser.add_argument(
+        "--amp-dtype",
+        choices=["fp16", "bf16"],
+        default="bf16",
+        help="Autocast dtype to use on CUDA (default bf16; fp16 uses GradScaler, bf16 skips it).",
+    )
+    parser.add_argument(
+        "--benchmark",
+        action="store_true",
+        help="Enable cuDNN benchmark (faster, but non-deterministic kernels on GPU).",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Copy dataset to this local directory before training (speeds up Docker I/O).",
     )
     return parser.parse_args()
 

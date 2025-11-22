@@ -44,24 +44,45 @@ class GradCAM:
         self.activations = None
         target_layer = self.model.resnet.layer4[-1].conv2
         target_layer.register_forward_hook(self._save_activation)
-        target_layer.register_full_backward_hook(self._save_gradient)
 
     def _save_activation(self, module, inputs, output) -> None:
         self.activations = output.detach()
+        # Register hook on the tensor itself to catch gradients flowing back
+        output.register_hook(self._save_gradient_tensor)
 
-    def _save_gradient(self, module, grad_input, grad_output) -> None:
-        self.gradients = grad_output[0].detach()
+    def _save_gradient_tensor(self, grad) -> None:
+        self.gradients = grad.detach()
 
     def compute_cam(self, class_score: torch.Tensor) -> torch.Tensor:
         """Backpropagate a single logit and return normalized CAM."""
-        if self.activations is None or self.gradients is None:
-            raise RuntimeError("Grad-CAM hooks did not capture activations/gradients")
+        if self.activations is None:
+            raise RuntimeError("Grad-CAM hooks did not capture activations")
+        
         self.model.zero_grad()
         class_score.backward(retain_graph=True)
 
+        if self.gradients is None:
+            raise RuntimeError("Grad-CAM hooks did not capture gradients")
+
+        # gradients/activations: (batch, channels, H, W)
+        # weights: (batch, channels, 1, 1)
         weights = self.gradients.mean(dim=(2, 3), keepdim=True)
+        
+        # cam: (batch, 1, H, W)
         cam = torch.relu((weights * self.activations).sum(dim=1, keepdim=True))
-        cam = cam.squeeze(0).squeeze(0)
+        
+        # If batch > 1, we need to pick the window that actually had gradients
+        # Since we backpropped from a single scalar, only one batch item has non-zero grads
+        if cam.shape[0] > 1:
+            # Find the index with max activation (which should be the target window)
+            idx = self.gradients.view(self.gradients.shape[0], -1).sum(dim=1).abs().argmax()
+            cam = cam[idx]
+        else:
+            cam = cam[0]
+            
+        # cam: (1, H, W) -> (H, W)
+        cam = cam.squeeze(0)
+        
         if cam.max() > 0:
             cam = (cam - cam.min()) / (cam.max() - cam.min() + 1e-8)
         return cam
@@ -214,14 +235,14 @@ def determine_cam_targets(
 
 def print_detections(detections: list[Detection]) -> None:
     if not detections:
-        print("NO SIGNAL DETECTED (Background)")
+        print("NO SIGNAL DETECTED [Class 0] (Background)")
         return
 
     for detection in detections:
         start_sec = detection.span[0] / TARGET_SAMPLE_RATE
         end_sec = detection.span[1] / TARGET_SAMPLE_RATE
         print(
-            f"DETECTED: {humanize_label(detection.label)} ({detection.confidence*100:.1f}%) "
+            f"DETECTED [Class {detection.class_idx}]: {humanize_label(detection.label)} ({detection.confidence*100:.1f}%) "
             f"[{start_sec:.1f}s-{end_sec:.1f}s]"
         )
 
@@ -272,7 +293,7 @@ def predict(
                 mel_db,
                 cam.cpu(),
                 outfile,
-                title=f"{humanize_label(detection.label)} ({detection.confidence*100:.1f}%)",
+                title=f"[{detection.class_idx}] {humanize_label(detection.label)} ({detection.confidence*100:.1f}%)",
             )
             print(f"Grad-CAM saved to: {outfile}")
 

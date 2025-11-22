@@ -1,3 +1,4 @@
+torch
 # PyTorch, torchaudio, and torchvision are already included in the base image
 # pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime
 # Only install additional dependencies here

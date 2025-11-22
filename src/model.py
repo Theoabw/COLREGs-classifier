@@ -61,6 +61,7 @@ class AudioResNet(nn.Module):
         # Compute MelSpectrogram on device (GPU/CPU)
         x = self.mel_spectrogram(x)
         x = self.amplitude_to_db(x)
+        x = torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
         
         # Add channel dimension: (batch, 1, n_mels, time)
         x = x.unsqueeze(1)

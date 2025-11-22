@@ -110,13 +110,28 @@ def run_generation(data_dir: Path, num_samples: int, clean: bool) -> None:
 
 def run_training(args: argparse.Namespace) -> None:
     print("Step 3/3: Training model...")
+    
+    # Include single-label dataset if available
+    root = repo_root()
+    single_label_dir = root / "dataset_output"
+    data_dirs = [args.data_dir]
+    if single_label_dir.exists():
+        print(f"Including single-label dataset: {single_label_dir}")
+        data_dirs.append(single_label_dir)
+    
     train_args = argparse.Namespace(
-        data_dir=args.data_dir,
+        data_dir=None,
+        data_dirs=data_dirs,
         output_dir=args.output_dir,
         epochs=args.epochs,
         batch_size=args.batch_size,
         lr=args.lr,
         seed=train.DEFAULT_SEED,
+        benchmark=True,
+        amp=True,
+        amp_dtype="bf16",
+        num_workers=min(4, train.DEFAULT_NUM_WORKERS),
+        cache_dir=Path("/tmp/training_cache"),
     )
     train.train(train_args)
 
