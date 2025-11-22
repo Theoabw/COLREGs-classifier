@@ -1,5 +1,28 @@
-/dataset_output/
-/source_audio/
-/test_files/
-/dataset_multilabel/
-/visualizations/
+# Python
+__pycache__/
+*.pyc
+.venv/
+.venv1/
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Generated Datasets
+dataset_output/
+dataset_multilabel/
+
+# Generated Source Audio (inside data_generation)
+# data_generation/source_audio/
+
+# Visualizations
+visualizations/
+
+# Test Files (Optional: Un-comment if you want to commit the test files for judges)
+# test_files/
+/test_files/generated/
+/test_files/generated_multilabel/
