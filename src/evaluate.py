@@ -5,9 +5,10 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict
 
 import torch
+from sklearn.metrics import classification_report, multilabel_confusion_matrix
 from torch.utils.data import DataLoader
 
 from model import AudioResNet
@@ -22,12 +23,6 @@ def load_mapping(mapping_path: Path) -> Dict[int, str]:
     return {int(k): v for k, v in raw.items()}
 
 
-    # No remapping needed for multi-label with fixed indices 0-11
-    # But if we wanted to be safe, we could check existence.
-    # For now, we assume the model and dataset use the same 0-11 mapping.
-    return labels
-
-
 def evaluate(args: argparse.Namespace) -> None:
     dataset = ColregsDataset(args.data_dir)
     dataloader = DataLoader(
@@ -38,7 +33,7 @@ def evaluate(args: argparse.Namespace) -> None:
     )
 
     idx_to_class = load_mapping(args.mapping_path)
-    name_to_idx = {v: k for k, v in idx_to_class.items()}
+    target_names = [idx_to_class[i] for i in range(len(idx_to_class))]
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = AudioResNet(num_classes=len(idx_to_class))
@@ -46,25 +41,42 @@ def evaluate(args: argparse.Namespace) -> None:
     model.to(device)
     model.eval()
 
-    total = 0
-    correct = 0
+    all_labels = []
+    all_preds = []
     with torch.no_grad():
         for inputs, labels in dataloader:
             inputs = inputs.to(device)
             labels = labels.to(device)
             outputs = model(inputs)
             probs = torch.sigmoid(outputs)
-            preds = (probs > 0.5).float()
+            preds = (probs > args.threshold).float()
 
-            total += labels.size(0)
-            # Exact match ratio: all labels must match for a sample to be correct
-            # This is a harsh metric but good for verification
-            matches = (preds == labels).all(dim=1)
-            correct += matches.sum().item()
+            all_labels.append(labels.cpu())
+            all_preds.append(preds.cpu())
 
-    accuracy = 100 * correct / max(1, total)
-    print(f"Evaluated {total} samples")
-    print(f"Exact Match Accuracy: {accuracy:.2f}%")
+    y_true = torch.cat(all_labels).numpy()
+    y_pred = torch.cat(all_preds).numpy()
+
+    print(f"Evaluated {len(y_true)} samples")
+    print("\nClassification Report (per class):")
+    print(
+        classification_report(
+            y_true,
+            y_pred,
+            target_names=target_names,
+            zero_division=0,
+            digits=3,
+        )
+    )
+
+    print("Confusion Matrices (TP, FP, FN per class):")
+    matrices = multilabel_confusion_matrix(y_true, y_pred)
+    for idx, matrix in enumerate(matrices):
+        tn, fp, fn, tp = matrix.ravel()
+        print(
+            f"Class {target_names[idx]} -> "
+            f"TP: {tp}, FP: {fp}, FN: {fn}, TN: {tn}"
+        )
 
 
 def parse_args() -> argparse.Namespace:
@@ -90,6 +102,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--num-workers", type=int, default=0)
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=0.5,
+        help="Probability threshold for positive prediction",
+    )
     return parser.parse_args()
 
 
