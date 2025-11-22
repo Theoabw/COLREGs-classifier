@@ -1,0 +1,18 @@
+.git
+.gitignore
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# Large, generated, or local-only data
+dataset_output/
+dataset_multilabel/
+.cache/

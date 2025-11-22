@@ -13,7 +13,14 @@ import torchaudio
 from torch.utils.data import DataLoader, Dataset, random_split
 
 from model import AudioResNet
-from utils import TARGET_SAMPLE_RATE, repo_root, safe_load_audio, ensure_mono_and_length
+from utils import (
+    CLASS_NAMES,
+    TARGET_SAMPLE_RATE,
+    ensure_mono_and_length,
+    normalize_class_label,
+    repo_root,
+    safe_load_audio,
+)
 
 BATCH_SIZE = 128
 LEARNING_RATE = 0.001
@@ -31,32 +38,26 @@ class ColregsDataset(Dataset):
         if not self.root_dir.exists():
             raise RuntimeError(f"Dataset folder not found: {self.root_dir}")
 
-        self.files = sorted(self.root_dir.glob("*.wav"))
-        if not self.files:
+        self.class_names = CLASS_NAMES
+        self.class_to_idx = {name: idx for idx, name in enumerate(self.class_names)}
+        self.idx_to_class = {idx: name for idx, name in enumerate(self.class_names)}
+        self.num_classes = len(self.class_names)
+        self.samples: List[Tuple[Path, List[int]]] = []
+
+        for audio_path in sorted(self.root_dir.rglob("*.wav")):
+            labels = self._extract_labels(audio_path)
+            if not labels:
+                labels = [0]  # Default to background when label cannot be inferred
+            self.samples.append((audio_path, labels))
+
+        if not self.samples:
             raise RuntimeError(f"No .wav files found in {self.root_dir}")
 
-        # Hardcoded classes 0-11
-        self.num_classes = 12
-        self.idx_to_class = {i: str(i) for i in range(self.num_classes)}
-
-
-
     def __len__(self) -> int:
-        return len(self.files)
+        return len(self.samples)
 
     def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
-        audio_path = self.files[idx]
-        filename = audio_path.name
-        
-        # Parse "sample_X_labels_1_9.wav"
-        if "labels" in filename:
-            label_part = filename.split("labels_")[1].replace(".wav", "")
-            if len(label_part) == 0:
-                indices = []
-            else:
-                indices = [int(x) for x in label_part.split("_")]
-        else:
-            indices = [0] # Default to background
+        audio_path, indices = self.samples[idx]
 
         target = torch.zeros(self.num_classes, dtype=torch.float32)
         for class_idx in indices:
@@ -67,6 +68,38 @@ class ColregsDataset(Dataset):
         waveform = ensure_mono_and_length(waveform, sr)
 
         return waveform, target
+
+    def _extract_labels(self, audio_path: Path) -> List[int]:
+        """
+        Infer labels from either:
+        1) Parent folders (dataset_output/CLASS_NAME/*.wav)
+        2) Filename tokens like sample_0001_labels_1_9.wav
+        """
+        labels: List[int] = []
+
+        if audio_path.parent != self.root_dir:
+            parent_label = normalize_class_label(audio_path.parent.name)
+            if parent_label in self.class_to_idx:
+                labels.append(self.class_to_idx[parent_label])
+
+        filename = audio_path.name
+        if "labels_" in filename:
+            label_part = filename.split("labels_", maxsplit=1)[1].split(".")[0]
+            tokens = [token for token in label_part.split("_") if token]
+            for token in tokens:
+                canonical = normalize_class_label(token)
+                if canonical in self.class_to_idx:
+                    labels.append(self.class_to_idx[canonical])
+                elif token.isdigit():
+                    idx = int(token)
+                    if 0 <= idx < self.num_classes:
+                        labels.append(idx)
+
+        deduped: List[int] = []
+        for idx in labels:
+            if idx not in deduped:
+                deduped.append(idx)
+        return deduped
 
 
 def augment_waveform(waveform: torch.Tensor) -> torch.Tensor:
@@ -241,7 +274,7 @@ def parse_args() -> argparse.Namespace:
         "--data_dir",
         type=Path,
         default=root / "dataset_multilabel",
-        help="Folder containing .wav files with labels in filename",
+        help="Folder with WAV files (per-class subfolders or filenames containing labels)",
     )
     parser.add_argument(
         "--output_dir",

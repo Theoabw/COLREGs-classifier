@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
@@ -15,37 +14,15 @@ import torchaudio
 
 from model import AudioResNet
 from utils import (
-    TARGET_SAMPLE_RATE,
     MAX_SAMPLES,
+    TARGET_SAMPLE_RATE,
+    ensure_mono_and_length,
+    humanize_label,
+    load_class_mapping,
+    normalize_class_label,
     repo_root,
     safe_load_audio,
-    ensure_mono_and_length,
 )
-
-
-VERBAL_LABELS = {
-    "0_background": "No whistle detected (background / ambient)",
-    "1_alter_starboard": "I am altering my course to STARBOARD",
-    "2_alter_port": "I am altering my course to PORT",
-    "3_astern": "Engines operating ASTERN propulsion",
-    "4_turn_starboard": "I intend to OVERTAKE on your STARBOARD side",
-    "5_turn_port": "I intend to OVERTAKE on your PORT side",
-    "6_doubt_danger": "I doubt your intentions — DANGER signal",
-    "7_underway": "I am underway and making way",
-    "8_nuc_maneuver": "I am a NUC vessel — MANEUVER WITH CAUTION",
-    "9_overtake_stbd": "Requesting to overtake on your STARBOARD side",
-    "10_overtake_port": "Requesting to overtake on your PORT side",
-    "11_agree_overtake": "Agreement: you may overtake as requested",
-}
-
-
-def humanize_label(raw_label: str) -> str:
-    """Convert stored class string into a message the judge can read."""
-    if raw_label in VERBAL_LABELS:
-        return VERBAL_LABELS[raw_label]
-    _, _, tail = raw_label.partition("_")
-    friendly = tail.replace("_", " ").strip()
-    return friendly.title() if friendly else raw_label
 
 
 class GradCAM:
@@ -162,8 +139,7 @@ def predict(
         print("Error: model_artifacts are missing. Run training first.")
         sys.exit(2)
 
-    with mapping_path.open("r", encoding="utf-8") as fh:
-        idx_to_class = json.load(fh)
+    idx_to_class = load_class_mapping(mapping_path)
 
     device = torch.device("cpu")
     model = AudioResNet(num_classes=len(idx_to_class))
@@ -193,8 +169,7 @@ def predict(
     detected = []
     for idx, prob in enumerate(max_probs):
         if prob > threshold:
-            class_str = str(idx)
-            label = idx_to_class.get(class_str, "Unknown")
+            label = idx_to_class.get(idx, normalize_class_label(str(idx)))
             window_idx = int(best_windows[idx].item())
             span = spans[window_idx]
             detected.append((idx, label, prob.item(), span))
@@ -221,7 +196,7 @@ def predict(
             cam_targets = [
                 (
                     top_idx,
-                    idx_to_class.get(str(top_idx), "Unknown"),
+                    idx_to_class.get(top_idx, normalize_class_label(str(top_idx))),
                     overall_probs[top_idx].item(),
                     span,
                 )

@@ -16,6 +16,12 @@ CNN-based COLREGs whistle classifier packaged for single-command inference + tra
 docker build -t kongsberg_entry .
 ```
 
+CPU-only build (smaller pull; uses PyTorch CPU runtime):
+```bash
+docker build -t kongsberg_entry:cpu --build-arg BASE_IMAGE=pytorch/pytorch:2.6.0-runtime .
+```
+Helper scripts `run_pipeline_docker.sh` and `docker_pipeline_alias.sh` respect `COLREGS_IMAGE_NAME` (default `kongsberg_entry`) so you can target the CPU tag when needed; set `COLREGS_BASE_IMAGE` to propagate a different base image into their auto-build step.
+
 ### Inference (Priority #1)
 Mount the test folder and pass an input WAV path:
 ```bash
@@ -42,6 +48,15 @@ docker run \
 ```
 - `src/train.py` automatically splits train/val, reports accuracy, and rewrites `model_artifacts/colregs_model.pth`.
 - Override `--epochs`, `--batch-size`, and `--lr` if needed.
+- The dataset loader now understands both per-class folders (e.g., `dataset_output/0_background/*.wav`) and multi-label mixtures named like `sample_0001_labels_2_9.wav`.
+
+### Full Pipeline (Generate -> Train -> Evaluate)
+One command runs the entire workflow with 100 training epochs by default:
+```bash
+python src/run_full_pipeline.py --clean
+```
+- Generates fresh source horns/backgrounds, builds a synthetic multi-label dataset, trains, then evaluates on the generated set.
+- Override knobs: `--epochs`, `--num-samples`, `--data-dir` (dataset target), `--output-dir` (model artifacts), `--skip-generation`, `--skip-training`, `--skip-eval`.
 
 ### Evaluation
 To score a trained model against a labeled folder, run:

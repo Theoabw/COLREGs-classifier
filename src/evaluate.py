@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
-from typing import Dict
 
 import torch
 from sklearn.metrics import classification_report, multilabel_confusion_matrix
@@ -13,14 +11,7 @@ from torch.utils.data import DataLoader
 
 from model import AudioResNet
 from train import ColregsDataset
-from utils import repo_root
-
-
-def load_mapping(mapping_path: Path) -> Dict[int, str]:
-    """Load idx->class mapping saved during training."""
-    with mapping_path.open("r", encoding="utf-8") as fh:
-        raw = json.load(fh)
-    return {int(k): v for k, v in raw.items()}
+from utils import humanize_label, load_class_mapping, repo_root
 
 
 def evaluate(args: argparse.Namespace) -> None:
@@ -32,8 +23,8 @@ def evaluate(args: argparse.Namespace) -> None:
         num_workers=args.num_workers,
     )
 
-    idx_to_class = load_mapping(args.mapping_path)
-    target_names = [idx_to_class[i] for i in range(len(idx_to_class))]
+    idx_to_class = load_class_mapping(args.mapping_path)
+    target_names = [humanize_label(idx_to_class[i]) for i in range(len(idx_to_class))]
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = AudioResNet(num_classes=len(idx_to_class))
@@ -86,7 +77,7 @@ def parse_args() -> argparse.Namespace:
         "--data_dir",
         type=Path,
         default=root / "dataset_multilabel",
-        help="Labeled dataset folder (class subdirectories of WAV files)",
+        help="Labeled dataset folder (class subdirectories or filenames with labels_ tokens)",
     )
     parser.add_argument(
         "--model-path",
