@@ -28,18 +28,33 @@ CLASS_NAMES: List[str] = [
     "11_agree_overtake",
 ]
 VERBAL_LABELS: Dict[str, str] = {
-    "0_background": "No whistle detected (background / ambient)",
-    "1_alter_starboard": "I am altering my course to STARBOARD",
-    "2_alter_port": "I am altering my course to PORT",
-    "3_astern": "Engines operating ASTERN propulsion",
-    "4_turn_starboard": "I intend to OVERTAKE on your STARBOARD side",
-    "5_turn_port": "I intend to OVERTAKE on your PORT side",
-    "6_doubt_danger": "I doubt your intentions — DANGER signal",
-    "7_underway": "I am underway and making way",
-    "8_nuc_maneuver": "I am a NUC vessel — MANEUVER WITH CAUTION",
-    "9_overtake_stbd": "Requesting to overtake on your STARBOARD side",
-    "10_overtake_port": "Requesting to overtake on your PORT side",
-    "11_agree_overtake": "Agreement: you may overtake as requested",
+    "0_background": "No whistle detected (ambient/background)",
+    "1_alter_starboard": "Rule 34(a): 1 short blast — altering course to starboard",
+    "2_alter_port": "Rule 34(a): 2 short blasts — altering course to port",
+    "3_astern": "Rule 34(a): 3 short blasts — operating astern propulsion",
+    "4_turn_starboard": "Non-standard drill: rapid starboard turn (training pattern, multiple short blasts)",
+    "5_turn_port": "Non-standard drill: rapid port turn (training pattern, multiple short blasts)",
+    "6_doubt_danger": "Rule 34(d): ≥5 short rapid blasts — doubt or danger signal",
+    "7_underway": "Rule 35(a): 1 prolonged blast — power-driven vessel underway, making way",
+    "8_nuc_maneuver": "Rule 35(c)/(d): 1 prolonged + 2 short — not under command / restricted ability to manoeuvre",
+    "9_overtake_stbd": "Rule 34(c): 2 prolonged + 1 short — intending to overtake on starboard side",
+    "10_overtake_port": "Rule 34(c): 2 prolonged + 2 short — intending to overtake on port side",
+    "11_agree_overtake": "Rule 34(c): 1 prolonged + 1 short + 1 prolonged + 1 short — overtaken vessel agrees",
+}
+
+PATTERN_LABELS: Dict[str, str] = {
+    "0_background": "—",
+    "1_alter_starboard": "1 short blast",
+    "2_alter_port": "2 short blasts",
+    "3_astern": "3 short blasts",
+    "4_turn_starboard": "4 short blasts, pause, 1 short (training)",
+    "5_turn_port": "6 short blasts (training)",
+    "6_doubt_danger": "5 short rapid blasts",
+    "7_underway": "1 prolonged blast",
+    "8_nuc_maneuver": "1 prolonged + 2 short",
+    "9_overtake_stbd": "2 prolonged + 1 short",
+    "10_overtake_port": "2 prolonged + 2 short",
+    "11_agree_overtake": "1 prolonged + 1 short + 1 prolonged + 1 short",
 }
 
 
@@ -77,6 +92,12 @@ def humanize_label(raw_label: str) -> str:
     tail = canonical.partition("_")[2]
     friendly = tail.replace("_", " ").strip()
     return friendly.title() if friendly else canonical
+
+
+def pattern_label(raw_label: str) -> str:
+    """Return the whistle blast pattern for the given class label."""
+    canonical = normalize_class_label(raw_label)
+    return PATTERN_LABELS.get(canonical, "Unknown pattern")
 
 
 def load_class_mapping(mapping_path: Path) -> Dict[int, str]:

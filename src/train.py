@@ -35,7 +35,7 @@ DEFAULT_SEED = 42
 # Dataset
 # -----------------------------
 class ColregsDataset(Dataset):
-    def __init__(self, root_dir: Path):
+    def __init__(self, root_dir: Path, cache_to_ram: bool = False):
         self.root_dir = Path(root_dir)
         if not self.root_dir.exists():
             raise RuntimeError(f"Dataset folder not found: {self.root_dir}")
@@ -55,6 +55,17 @@ class ColregsDataset(Dataset):
         if not self.samples:
             raise RuntimeError(f"No .wav files found in {self.root_dir}")
 
+        self.cache_to_ram = cache_to_ram
+        self.cached_waveforms: dict[int, torch.Tensor] = {}
+
+        if self.cache_to_ram:
+            print(f"Loading {len(self.samples)} samples from {self.root_dir} into RAM...")
+            for idx in range(len(self.samples)):
+                audio_path, _ = self.samples[idx]
+                waveform, sr = safe_load_audio(audio_path)
+                waveform = ensure_mono_and_length(waveform, sr)
+                self.cached_waveforms[idx] = waveform
+
     def __len__(self) -> int:
         return len(self.samples)
 
@@ -66,8 +77,11 @@ class ColregsDataset(Dataset):
             if 0 <= class_idx < self.num_classes:
                 target[class_idx] = 1.0
 
-        waveform, sr = safe_load_audio(audio_path)
-        waveform = ensure_mono_and_length(waveform, sr)
+        if self.cache_to_ram and idx in self.cached_waveforms:
+            waveform = self.cached_waveforms[idx]
+        else:
+            waveform, sr = safe_load_audio(audio_path)
+            waveform = ensure_mono_and_length(waveform, sr)
 
         return waveform, target
 
@@ -157,7 +171,7 @@ def seed_worker(worker_id: int) -> None:
     random.seed(worker_seed)
 
 
-def build_combined_dataset(data_dirs: List[Path]) -> Dataset:
+def build_combined_dataset(data_dirs: List[Path], cache_to_ram: bool = False) -> Dataset:
     """Load one or more datasets and merge them, keeping class mappings intact."""
     if not data_dirs:
         raise RuntimeError("No dataset directories provided.")
@@ -168,7 +182,7 @@ def build_combined_dataset(data_dirs: List[Path]) -> Dataset:
         if not path.exists():
             missing.append(path)
             continue
-        ds = ColregsDataset(path)
+        ds = ColregsDataset(path, cache_to_ram=cache_to_ram)
         datasets.append(ds)
 
     if missing:
@@ -241,7 +255,8 @@ def train(args: argparse.Namespace) -> None:
         data_dirs = cached_dirs
         print("Caching complete.")
 
-    full_dataset = build_combined_dataset(data_dirs)
+    cache_to_ram = getattr(args, "in_memory", False)
+    full_dataset = build_combined_dataset(data_dirs, cache_to_ram=cache_to_ram)
     print(f"Found {len(full_dataset)} samples across {len(data_dirs)} dataset(s). Starting training...")
     train_size = int(0.8 * len(full_dataset))
     val_size = len(full_dataset) - train_size
@@ -421,6 +436,11 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         default=None,
         help="Copy dataset to this local directory before training (speeds up Docker I/O).",
+    )
+    parser.add_argument(
+        "--in-memory",
+        action="store_true",
+        help="Load entire dataset into RAM to minimize disk I/O.",
     )
     return parser.parse_args()
 

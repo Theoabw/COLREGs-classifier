@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
 if str(ROOT / "data_generation") not in sys.path:
     sys.path.insert(0, str(ROOT / "data_generation"))
 
-from data_generation import create_clean_sources, generator_multilabel  # type: ignore
+from data_generation import create_clean_sources, generator_multilabel, generator  # type: ignore
 from src import evaluate, train  # type: ignore
 from utils import repo_root
 
@@ -79,6 +79,17 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Skip evaluation.",
     )
+    parser.add_argument(
+        "--in-memory",
+        action="store_true",
+        help="Load entire dataset into RAM during training.",
+    )
+    parser.add_argument(
+        "--num-workers",
+        type=int,
+        default=min(4, train.DEFAULT_NUM_WORKERS),
+        help="Number of data loader workers.",
+    )
     return parser.parse_args()
 
 
@@ -106,6 +117,11 @@ def run_generation(data_dir: Path, num_samples: int, clean: bool) -> None:
     generator_multilabel.OUTPUT_DIR = data_dir
     generator_multilabel.TOTAL_SAMPLES = num_samples
     generator_multilabel.main()
+    
+    print("Step 2b/3: Generating single-label dataset (generator.py)...")
+    # generator.py writes to dataset_output by default, which is fine.
+    # We can optionally clean it too if needed, but let's just run it.
+    generator.main()
 
 
 def run_training(args: argparse.Namespace) -> None:
@@ -130,8 +146,9 @@ def run_training(args: argparse.Namespace) -> None:
         benchmark=True,
         amp=True,
         amp_dtype="bf16",
-        num_workers=min(4, train.DEFAULT_NUM_WORKERS),
+        num_workers=args.num_workers,
         cache_dir=Path("/tmp/training_cache"),
+        in_memory=args.in_memory,
     )
     train.train(train_args)
 

@@ -28,7 +28,14 @@ from inference import (  # type: ignore  # noqa: E402
     overlay_and_save_cam,
     prepare_windows,
 )
-from utils import TARGET_SAMPLE_RATE, humanize_label, load_class_mapping, repo_root, safe_load_audio  # type: ignore  # noqa: E402
+from utils import (  # type: ignore  # noqa: E402
+    TARGET_SAMPLE_RATE,
+    humanize_label,
+    load_class_mapping,
+    pattern_label,
+    repo_root,
+    safe_load_audio,
+)
 
 
 ROOT = repo_root()
@@ -36,6 +43,7 @@ MODEL_PATH = ROOT / "model_artifacts/colregs_model.pth"
 MAPPING_PATH = ROOT / "model_artifacts/class_mapping.json"
 WEB_DIR = ROOT / "web"
 VIS_DIR = ROOT / "visualizations" / "web"
+SAMPLES_DIR = ROOT / "sample_sounds"
 
 app = FastAPI(
     title="COLREGs Whistle Classifier",
@@ -74,6 +82,7 @@ def _serialize_detection(detection) -> Dict[str, Any]:
             round(span_end / TARGET_SAMPLE_RATE, 2),
         ],
         "window_idx": detection.window_idx,
+        "pattern": pattern_label(detection.label),
     }
 
 
@@ -179,3 +188,23 @@ async def serve_frontend() -> FileResponse:
 
 if WEB_DIR.exists():
     app.mount("/assets", StaticFiles(directory=WEB_DIR), name="assets")
+
+
+@app.get("/api/sample-files")
+async def list_sample_files() -> JSONResponse:
+    """Return available sample audio files from the repo's test_files directory."""
+    if not SAMPLES_DIR.exists():
+        return JSONResponse({"files": []})
+    wavs = sorted([p for p in SAMPLES_DIR.glob("*.wav") if p.is_file()])
+    payload = [{"name": p.name, "size_bytes": p.stat().st_size} for p in wavs]
+    return JSONResponse({"files": payload})
+
+
+@app.get("/api/sample/{filename}")
+async def get_sample_file(filename: str) -> FileResponse:
+    """Serve a sample WAV from test_files with basic path safety."""
+    safe_name = filename.replace("/", "").replace("\\", "")
+    file_path = SAMPLES_DIR / safe_name
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Sample file not found.")
+    return FileResponse(file_path, media_type="audio/wav", filename=file_path.name)

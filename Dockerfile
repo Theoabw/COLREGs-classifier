@@ -28,6 +28,7 @@ COPY src ./src
 COPY data_generation ./data_generation
 COPY model_artifacts ./model_artifacts
 COPY test_files ./test_files
+COPY sample_sounds ./sample_sounds
 COPY web ./web
 
 # Ensure the non-root user owns the app directory

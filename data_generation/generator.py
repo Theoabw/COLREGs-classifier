@@ -105,6 +105,26 @@ def choose_random_clip(clips: Sequence[AudioSegment]) -> AudioSegment:
 # -----------------------------
 # Sample generation
 # -----------------------------
+
+
+def get_random_slice(audio: AudioSegment, duration_ms: int) -> AudioSegment:
+    """Return a random slice to avoid repetition. Falls back to whole clip if too short."""
+    if len(audio) <= duration_ms:
+        return audio
+    start = random.randint(0, len(audio) - duration_ms)
+    return audio[start : start + duration_ms]
+
+
+def choose_random_clip(clips: Sequence[AudioSegment]) -> AudioSegment:
+    """Pick one clip from a list; raises if list is empty."""
+    if not clips:
+        raise ValueError("No audio clips available to choose from.")
+    return random.choice(clips)
+
+
+# -----------------------------
+# Sample generation
+# -----------------------------
 def generate_sample(
     horns: Sequence[AudioSegment],
     backgrounds: Sequence[AudioSegment],
@@ -112,15 +132,19 @@ def generate_sample(
     pattern: Sequence[str],
 ) -> AudioSegment:
     """Create a single synthetic sample following the timing pattern."""
-    combined_signal = AudioSegment.silent(duration=random.randint(500, 1500))
+    # Rule 8: Padding Requirement (at least 1.0s)
+    combined_signal = AudioSegment.silent(duration=random.randint(1000, 1500))
+
+    # Select a single horn for this entire clip
+    selected_horn = choose_random_clip(horns)
 
     for code in pattern:
         if code == "S":  # Short blast ~1s with jitter
             dur = random.randint(800, 1200)
-            combined_signal += get_random_slice(choose_random_clip(horns), dur)
+            combined_signal += get_random_slice(selected_horn, dur)
         elif code == "L":  # Long blast ~5-6s with jitter
             dur = random.randint(4000, 6000)
-            combined_signal += get_random_slice(choose_random_clip(horns), dur)
+            combined_signal += get_random_slice(selected_horn, dur)
         elif code == "G":  # Gap between blasts ~1s with jitter
             dur = random.randint(800, 1200)
             combined_signal += AudioSegment.silent(duration=dur)
@@ -139,11 +163,26 @@ def generate_sample(
     bg_noise = bg_noise[: len(combined_signal)]
 
     horn_gain = random.uniform(-15, -2)  # Randomize SNR
-
+    
     if class_name == "0_background":
         final_audio = bg_noise
     else:
-        final_audio = bg_noise.overlay(combined_signal + horn_gain)
+        signal_with_gain = combined_signal + horn_gain
+        
+        # Rule 6: Signal-to-Noise Ratio (SNR) Clamp
+        # SNR > 1.2 => Noise < Signal / 1.2
+        signal_rms = signal_with_gain.rms
+        max_noise_rms = signal_rms / 1.2
+        
+        current_noise_rms = bg_noise.rms
+        if current_noise_rms > max_noise_rms and current_noise_rms > 0:
+            target_ratio = max_noise_rms / current_noise_rms
+            # Let's add numpy import or use math.log10
+            import math
+            gain_change_db = 20 * math.log10(target_ratio)
+            bg_noise = bg_noise.apply_gain(gain_change_db)
+            
+        final_audio = bg_noise.overlay(signal_with_gain)
 
     return final_audio
 

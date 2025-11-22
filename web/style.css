@@ -21,12 +21,29 @@ body {
   background: radial-gradient(120% 120% at 20% 20%, #0b1a35 0%, #050910 38%, #050910 100%);
   color: var(--text);
   min-height: 100vh;
+  position: relative;
+}
+
+.page::before {
+  content: "";
+  position: fixed;
+  inset: -30% -10% auto auto;
+  width: 800px;
+  height: 800px;
+  background: radial-gradient(circle at 30% 30%, rgba(122, 240, 199, 0.35), transparent 50%),
+    radial-gradient(circle at 80% 10%, rgba(113, 184, 255, 0.25), transparent 45%);
+  filter: blur(90px);
+  opacity: 0.6;
+  pointer-events: none;
+  z-index: 0;
 }
 
 .page {
   max-width: 1200px;
   margin: 0 auto;
   padding: 40px 24px 64px;
+  position: relative;
+  z-index: 1;
 }
 
 .hero {
@@ -223,6 +240,13 @@ button:active {
   border-radius: 16px;
   padding: 16px 16px 18px;
   box-shadow: var(--shadow);
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.result-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(122, 240, 199, 0.35);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.45);
 }
 
 .card-head {
@@ -260,22 +284,38 @@ button:active {
 }
 
 .det {
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: linear-gradient(135deg, rgba(122, 240, 199, 0.1), rgba(113, 184, 255, 0.08));
+  border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 12px;
   padding: 10px 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
 }
 
 .det-header {
   display: flex;
   justify-content: space-between;
-  align-items: center;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.det-headings {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 4px;
+  max-width: calc(100% - 130px);
 }
 
 .det-title {
   margin: 0;
   font-weight: 700;
+}
+
+.det-headings p {
+  margin: 0;
 }
 
 .confidence {
@@ -284,12 +324,40 @@ button:active {
   gap: 6px;
   font-size: 12px;
   color: var(--muted);
+  flex-shrink: 0;
+  align-self: flex-start;
+  white-space: nowrap;
+  margin-left: auto;
 }
 
+.conf-label {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.conf-value {
+  font-weight: 800;
+}
 .bar {
-  height: 6px;
+  height: 8px;
   background: linear-gradient(90deg, var(--accent), var(--accent-2));
   border-radius: 999px;
+  box-shadow: 0 6px 14px rgba(113, 184, 255, 0.35);
+  position: relative;
+  margin-top: 10px;
+}
+
+.bar::before {
+  content: "Confidence";
+  position: absolute;
+  top: -18px;
+  left: 0;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
 }
 
 .span {
@@ -298,10 +366,56 @@ button:active {
   font-size: 12px;
 }
 
+.pattern {
+  color: var(--text);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.audio-preview {
+  width: 100%;
+  margin: 8px 0 4px;
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 10px;
+}
+
+.audio-controls {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.audio-btn {
+  background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
+  border: none;
+  color: #04101f;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 8px 18px rgba(113, 184, 255, 0.25);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.audio-btn.secondary {
+  background: var(--glass);
+  color: var(--text);
+  box-shadow: none;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.audio-btn:hover {
+  transform: translateY(-1px);
+}
+
+.audio-btn:active {
+  transform: translateY(0);
+}
+
 .cam-grid {
   display: grid;
-  gap: 12px;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
   margin-top: 12px;
 }
 
@@ -309,18 +423,33 @@ button:active {
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: 14px;
-  overflow: hidden;
+  overflow: visible; /* allow zoomed image to spill over the grid */
+  box-shadow: var(--shadow);
+  position: relative;
+  transform-origin: center;
+  transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.2s ease;
+  cursor: zoom-in;
 }
 
 .cam img {
   width: 100%;
   display: block;
+  height: auto;
+  border-radius: 14px;
+}
+
+.cam:hover {
+  transform: scale(1.6);
+  box-shadow: 0 32px 100px rgba(0, 0, 0, 0.6);
+  border-color: rgba(122, 240, 199, 0.45);
+  z-index: 10;
 }
 
 .cam-caption {
   padding: 10px 12px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .error {
