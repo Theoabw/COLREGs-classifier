@@ -11,9 +11,12 @@ import torch.nn.functional as F
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import torchaudio
 
 from model import AudioResNet
 from utils import (
+    TARGET_SAMPLE_RATE,
+    MAX_SAMPLES,
     repo_root,
     safe_load_audio,
     ensure_mono_and_length,
@@ -104,12 +107,53 @@ def overlay_and_save_cam(
     plt.close()
 
 
+def to_mono_and_resample(waveform: torch.Tensor, sr: int) -> torch.Tensor:
+    """Convert to mono and resample to TARGET_SAMPLE_RATE without length padding."""
+    if waveform.shape[0] > 1:
+        waveform = torch.mean(waveform, dim=0, keepdim=True)
+    if sr != TARGET_SAMPLE_RATE:
+        resampler = torchaudio.transforms.Resample(sr, TARGET_SAMPLE_RATE)
+        waveform = resampler(waveform)
+    return waveform
+
+
+def create_windows(
+    waveform: torch.Tensor, stride_samples: int
+) -> tuple[list[torch.Tensor], list[tuple[int, int]]]:
+    """
+    Split waveform into 20s windows with the given stride.
+    Returns list of waveforms (1, samples) each padded/truncated to MAX_SAMPLES
+    and their (start, end) sample positions in the original clip.
+    """
+    total = waveform.shape[1]
+    windows: list[torch.Tensor] = []
+    spans: list[tuple[int, int]] = []
+
+    if total <= MAX_SAMPLES:
+        windows.append(ensure_mono_and_length(waveform, TARGET_SAMPLE_RATE))
+        spans.append((0, min(total, MAX_SAMPLES)))
+        return windows, spans
+
+    start = 0
+    while True:
+        end = start + MAX_SAMPLES
+        chunk = waveform[:, start:end]
+        windows.append(ensure_mono_and_length(chunk, TARGET_SAMPLE_RATE))
+        spans.append((start, min(end, total)))
+        if end >= total:
+            break
+        start += stride_samples
+
+    return windows, spans
+
+
 def predict(
     audio_path: Path,
     model_path: Path,
     mapping_path: Path,
     threshold: float = 0.3,
     save_cam_dir: Path | None = None,
+    window_stride_sec: float = 10.0,
 ) -> None:
     if not audio_path.exists():
         print(f"Error: {audio_path} does not exist.")
@@ -127,45 +171,72 @@ def predict(
     model.eval()
 
     waveform, sr = safe_load_audio(audio_path)
-    waveform = ensure_mono_and_length(waveform, sr)
-    input_tensor = waveform.unsqueeze(0)  # Add batch dimension
+    waveform = to_mono_and_resample(waveform, sr)
+
+    stride_samples = int(window_stride_sec * TARGET_SAMPLE_RATE)
+    if stride_samples <= 0:
+        print("Error: window stride must be positive.")
+        sys.exit(2)
+
+    window_waveforms, spans = create_windows(waveform, stride_samples)
+    input_tensor = torch.stack(window_waveforms, dim=0)  # (num_windows, 1, samples)
 
     cam_helper = GradCAM(model) if save_cam_dir else None
 
     output = model(input_tensor)
-    probabilities = torch.sigmoid(output).squeeze()  # (num_classes,)
+    probabilities = torch.sigmoid(output)  # (num_windows, num_classes)
+    max_probs, best_windows = torch.max(probabilities, dim=0)  # per class
 
     print(f"Processing: {audio_path}")
     print("---------------------------------------")
     
     detected = []
-    for idx, prob in enumerate(probabilities):
+    for idx, prob in enumerate(max_probs):
         if prob > threshold:
             class_str = str(idx)
             label = idx_to_class.get(class_str, "Unknown")
-            detected.append((idx, label, prob.item()))
+            window_idx = int(best_windows[idx].item())
+            span = spans[window_idx]
+            detected.append((idx, label, prob.item(), span))
             
     if not detected:
         print("NO SIGNAL DETECTED (Background)")
     else:
-        for _, label, conf in detected:
-            print(f"DETECTED: {humanize_label(label)} ({conf*100:.1f}%)")
+        for _, label, conf, span in detected:
+            start_sec = span[0] / TARGET_SAMPLE_RATE
+            end_sec = span[1] / TARGET_SAMPLE_RATE
+            print(
+                f"DETECTED: {humanize_label(label)} ({conf*100:.1f}%) "
+                f"[{start_sec:.1f}s-{end_sec:.1f}s]"
+            )
 
     if save_cam_dir:
         cam_targets = detected
         if not cam_targets:
             # Fall back to top logit so we always produce a visualization
-            top_idx = int(torch.argmax(probabilities).item())
-            cam_targets = [(top_idx, idx_to_class.get(str(top_idx), "Unknown"), probabilities[top_idx].item())]
+            overall_probs = probabilities.max(dim=0).values
+            top_idx = int(torch.argmax(overall_probs).item())
+            top_window = int(torch.argmax(probabilities[:, top_idx]).item())
+            span = spans[top_window]
+            cam_targets = [
+                (
+                    top_idx,
+                    idx_to_class.get(str(top_idx), "Unknown"),
+                    overall_probs[top_idx].item(),
+                    span,
+                )
+            ]
             print("No labels above threshold; saving Grad-CAM for top class instead.")
 
-        mel_spec = model.mel_spectrogram(waveform)
-        mel_db = model.amplitude_to_db(mel_spec).squeeze(0).cpu()
+        for class_idx, label, conf, span in cam_targets:
+            window_idx = int(best_windows[class_idx].item()) if detected else int(torch.argmax(probabilities[:, class_idx]).item())
+            window_waveform = input_tensor[window_idx]
+            mel_spec = model.mel_spectrogram(window_waveform)
+            mel_db = model.amplitude_to_db(mel_spec).squeeze(0).cpu()
 
-        for class_idx, label, conf in cam_targets:
-            class_score = output[0, class_idx]
+            class_score = output[window_idx, class_idx]
             cam = cam_helper.compute_cam(class_score)
-            outfile = save_cam_dir / f"{audio_path.stem}_class-{label}.png"
+            outfile = save_cam_dir / f"{audio_path.stem}_class-{label}_window{window_idx}.png"
             overlay_and_save_cam(
                 mel_db,
                 cam.cpu(),
@@ -205,6 +276,12 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional folder to save Grad-CAM overlays for predicted classes",
     )
+    parser.add_argument(
+        "--window-stride",
+        type=float,
+        default=10.0,
+        help="Sliding window stride in seconds when audio exceeds 20s (default: 10s)",
+    )
     return parser.parse_args()
 
 
@@ -216,6 +293,7 @@ def main() -> None:
         args.mapping_path,
         args.threshold,
         args.save_cam_dir,
+        args.window_stride,
     )
 
 
