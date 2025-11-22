@@ -9,6 +9,7 @@ from typing import Dict, List, Sequence, Tuple
 from pydub import AudioSegment
 
 # Paths
+SEED = 42
 BASE_DIR = Path(__file__).resolve().parent
 SOURCE_DIR = BASE_DIR / "source_audio"
 OUTPUT_DIR = BASE_DIR.parent / "dataset_multilabel"
@@ -158,7 +159,7 @@ def generate_scene(
     return final_mix, filename
 
 def main():
-    random.seed(42)
+    random.seed(SEED)
     horns = load_audio_files(HORN_FILES)
     backgrounds = load_audio_files(BACKGROUND_FILES)
     

@@ -19,6 +19,7 @@ BATCH_SIZE = 128
 LEARNING_RATE = 0.001
 NUM_WORKERS = 8  # Increased for 4090
 TIME_SHIFT_MAX = int(TARGET_SAMPLE_RATE * 0.5)  # up to +/-0.5s shift
+DEFAULT_SEED = 42
 
 
 # -----------------------------
@@ -107,10 +108,25 @@ class AugmentedDataset(Dataset):
         return waveform, target
 
 
+def set_seed(seed: int) -> None:
+    random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+
+
+def seed_worker(worker_id: int) -> None:
+    """Ensure python's RNG is seeded per worker for deterministic aug."""
+    worker_seed = torch.initial_seed() % 2**32
+    random.seed(worker_seed)
+
+
 # -----------------------------
 # Training
 # -----------------------------
 def train(args: argparse.Namespace) -> None:
+    set_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Training on: {device}")
 
@@ -122,6 +138,7 @@ def train(args: argparse.Namespace) -> None:
 
     # Apply waveform-level augmentation only to training set
     train_dataset = AugmentedDataset(train_dataset)
+    loader_generator = torch.Generator().manual_seed(args.seed)
 
     train_loader = DataLoader(
         train_dataset,
@@ -130,6 +147,8 @@ def train(args: argparse.Namespace) -> None:
         num_workers=NUM_WORKERS,
         pin_memory=True,
         persistent_workers=True if NUM_WORKERS > 0 else False,
+        worker_init_fn=seed_worker,
+        generator=loader_generator,
     )
     val_loader = DataLoader(
         val_dataset,
@@ -138,6 +157,8 @@ def train(args: argparse.Namespace) -> None:
         num_workers=NUM_WORKERS,
         pin_memory=True,
         persistent_workers=True if NUM_WORKERS > 0 else False,
+        worker_init_fn=seed_worker,
+        generator=loader_generator,
     )
 
     num_classes = full_dataset.num_classes
@@ -237,6 +258,12 @@ def parse_args() -> argparse.Namespace:
         help="Batch size used by DataLoader",
     )
     parser.add_argument("--lr", type=float, default=LEARNING_RATE, help="Learning rate")
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=DEFAULT_SEED,
+        help="Random seed for reproducibility",
+    )
     return parser.parse_args()
 
 
