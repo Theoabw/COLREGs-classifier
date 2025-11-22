@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>COLREGs Whistle Vision</title>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <div class="page">
+    <header class="hero">
+      <div>
+        <p class="eyebrow">Hackathon demo · CPU inference</p>
+        <h1>COLREGs whistle intelligence</h1>
+        <p class="lede">Drop multiple audio files to classify horn signals, then inspect the Grad-CAM focus heatmaps. Files run one after another for predictable timing.</p>
+        <div class="meta">
+          <span class="pill">Sequential queue</span>
+          <span class="pill">Grad-CAM overlays</span>
+          <span class="pill">Runs on CPU</span>
+        </div>
+      </div>
+      <div class="hero-card">
+        <p class="hero-label">Model snapshot</p>
+        <div class="hero-stats">
+          <div>
+            <p class="stat-label">Classes</p>
+            <p class="stat-value">12</p>
+          </div>
+          <div>
+            <p class="stat-label">Window</p>
+            <p class="stat-value">20s</p>
+          </div>
+          <div>
+            <p class="stat-label">Stride</p>
+            <p class="stat-value">10s</p>
+          </div>
+        </div>
+        <p class="hero-foot">Model + Grad-CAM live inside this container.</p>
+      </div>
+    </header>
+
+    <section class="panel">
+      <div class="dropzone" id="dropzone">
+        <div class="drop-content">
+          <div class="icon">↓</div>
+          <div>
+            <h2>Drop .wav files here</h2>
+            <p>Files are processed sequentially. Drag & drop or browse to start.</p>
+          </div>
+        </div>
+        <div class="drop-actions">
+          <button id="browse">Browse files</button>
+          <p class="hint">Only the focused window for each class gets a Grad-CAM overlay.</p>
+        </div>
+        <input type="file" id="file-input" multiple accept="audio/wav,audio/x-wav,audio/*" />
+      </div>
+      <div class="status" id="status">Ready — drop audio to analyze.</div>
+    </section>
+
+    <section id="results" class="results"></section>
+  </div>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>

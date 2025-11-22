@@ -167,12 +167,25 @@ def load_model(model_path: Path, idx_to_class: dict[int, str]) -> AudioResNet:
 def prepare_windows_from_file(audio_path: Path, window_stride_sec: float) -> tuple[torch.Tensor, list[tuple[int, int]]]:
     """Load audio and cut into sliding windows ready for the model."""
     waveform, sr = safe_load_audio(audio_path)
+    try:
+        return prepare_windows(waveform, sr, window_stride_sec)
+    except ValueError as exc:
+        print(str(exc))
+        sys.exit(2)
+
+
+def prepare_windows(
+    waveform: torch.Tensor, sr: int, window_stride_sec: float
+) -> tuple[torch.Tensor, list[tuple[int, int]]]:
+    """
+    Convert a waveform into sliding windows sized for the model.
+    Returns stacked input tensor (num_windows, 1, samples) and their spans.
+    """
     waveform = to_mono_and_resample(waveform, sr)
 
     stride_samples = int(window_stride_sec * TARGET_SAMPLE_RATE)
     if stride_samples <= 0:
-        print("Error: window stride must be positive.")
-        sys.exit(2)
+        raise ValueError("Error: window stride must be positive.")
 
     window_waveforms, spans = create_windows(waveform, stride_samples)
     input_tensor = torch.stack(window_waveforms, dim=0)  # (num_windows, 1, samples)
