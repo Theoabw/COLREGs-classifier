@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import os
 import sys
 import shutil
 import tempfile
@@ -42,7 +43,7 @@ ROOT = repo_root()
 MODEL_PATH = ROOT / "model_artifacts/colregs_model.pth"
 MAPPING_PATH = ROOT / "model_artifacts/class_mapping.json"
 WEB_DIR = ROOT / "web"
-VIS_DIR = ROOT / "visualizations" / "web"
+DEFAULT_VIS_DIR = ROOT / "visualizations" / "web"
 SAMPLES_DIR = ROOT / "sample_sounds"
 
 app = FastAPI(
@@ -59,6 +60,24 @@ model.eval()
 
 # Ensure only one inference runs at a time (matches sequential UX)
 processing_lock = asyncio.Lock()
+
+
+def _resolve_vis_dir() -> Path:
+    """
+    Pick a writable visualization output directory.
+    Falls back to /tmp if the repo path is not writable (e.g., read-only volume).
+    """
+    candidate = Path(os.environ.get("VIS_DIR", DEFAULT_VIS_DIR))
+    try:
+        candidate.mkdir(parents=True, exist_ok=True)
+        return candidate
+    except PermissionError:
+        fallback = Path(tempfile.gettempdir()) / "colregs_visualizations" / "web"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
+VIS_DIR = _resolve_vis_dir()
 
 
 def _encode_image(path: Path) -> str:
