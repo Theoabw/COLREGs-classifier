@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 from pathlib import Path
 from typing import List, Tuple
 
@@ -17,6 +18,7 @@ from utils import TARGET_SAMPLE_RATE, repo_root, safe_load_audio, ensure_mono_an
 BATCH_SIZE = 128
 LEARNING_RATE = 0.001
 NUM_WORKERS = 8  # Increased for 4090
+TIME_SHIFT_MAX = int(TARGET_SAMPLE_RATE * 0.5)  # up to +/-0.5s shift
 
 
 # -----------------------------
@@ -66,6 +68,45 @@ class ColregsDataset(Dataset):
         return waveform, target
 
 
+def augment_waveform(waveform: torch.Tensor) -> torch.Tensor:
+    """Apply waveform-level augmentation to improve robustness."""
+    augmented = waveform.clone()
+
+    # Random gain (volume) scaling
+    if random.random() < 0.8:
+        gain = random.uniform(0.7, 1.3)
+        augmented = augmented * gain
+
+    # Add Gaussian noise
+    if random.random() < 0.8:
+        noise_std = random.uniform(0.001, 0.015)
+        augmented = augmented + torch.randn_like(augmented) * noise_std
+
+    # Time shift (circular roll)
+    if random.random() < 0.5:
+        shift = random.randint(-TIME_SHIFT_MAX, TIME_SHIFT_MAX)
+        augmented = torch.roll(augmented, shifts=shift, dims=1)
+
+    # Prevent clipping if gain pushes values out of range
+    augmented = torch.clamp(augmented, -1.0, 1.0)
+    return augmented
+
+
+class AugmentedDataset(Dataset):
+    """Wraps a dataset to apply waveform augmentations on the fly."""
+
+    def __init__(self, base_dataset: Dataset):
+        self.base = base_dataset
+
+    def __len__(self) -> int:
+        return len(self.base)
+
+    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        waveform, target = self.base[idx]
+        waveform = augment_waveform(waveform)
+        return waveform, target
+
+
 # -----------------------------
 # Training
 # -----------------------------
@@ -79,8 +120,8 @@ def train(args: argparse.Namespace) -> None:
     val_size = len(full_dataset) - train_size
     train_dataset, val_dataset = random_split(full_dataset, [train_size, val_size])
 
-    # Apply augmentation only to training set
-    # train_dataset = AugmentedDataset(train_dataset) # Augmentation is now in the model
+    # Apply waveform-level augmentation only to training set
+    train_dataset = AugmentedDataset(train_dataset)
 
     train_loader = DataLoader(
         train_dataset,
