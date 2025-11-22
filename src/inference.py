@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import matplotlib
@@ -23,6 +24,15 @@ from utils import (
     repo_root,
     safe_load_audio,
 )
+
+
+@dataclass
+class Detection:
+    class_idx: int
+    label: str
+    confidence: float
+    span: tuple[int, int]
+    window_idx: int
 
 
 class GradCAM:
@@ -124,6 +134,98 @@ def create_windows(
     return windows, spans
 
 
+def load_model(model_path: Path, idx_to_class: dict[int, str]) -> AudioResNet:
+    """Load the trained model on CPU for inference."""
+    device = torch.device("cpu")
+    model = AudioResNet(num_classes=len(idx_to_class))
+    model.load_state_dict(torch.load(model_path, map_location=device))
+    model.eval()
+    return model
+
+
+def prepare_windows_from_file(audio_path: Path, window_stride_sec: float) -> tuple[torch.Tensor, list[tuple[int, int]]]:
+    """Load audio and cut into sliding windows ready for the model."""
+    waveform, sr = safe_load_audio(audio_path)
+    waveform = to_mono_and_resample(waveform, sr)
+
+    stride_samples = int(window_stride_sec * TARGET_SAMPLE_RATE)
+    if stride_samples <= 0:
+        print("Error: window stride must be positive.")
+        sys.exit(2)
+
+    window_waveforms, spans = create_windows(waveform, stride_samples)
+    input_tensor = torch.stack(window_waveforms, dim=0)  # (num_windows, 1, samples)
+    return input_tensor, spans
+
+
+def collect_detections(
+    max_probs: torch.Tensor,
+    best_windows: torch.Tensor,
+    idx_to_class: dict[int, str],
+    spans: list[tuple[int, int]],
+    threshold: float,
+) -> list[Detection]:
+    """Convert per-class probabilities into structured detections."""
+    detections: list[Detection] = []
+    for idx, prob in enumerate(max_probs):
+        if prob <= threshold:
+            continue
+        window_idx = int(best_windows[idx].item())
+        span = spans[window_idx]
+        label = idx_to_class.get(idx, normalize_class_label(str(idx)))
+        detections.append(
+            Detection(
+                class_idx=idx,
+                label=label,
+                confidence=prob.item(),
+                span=span,
+                window_idx=window_idx,
+            )
+        )
+    return detections
+
+
+def determine_cam_targets(
+    detections: list[Detection],
+    probabilities: torch.Tensor,
+    spans: list[tuple[int, int]],
+    idx_to_class: dict[int, str],
+) -> list[Detection]:
+    """Pick detections to visualize; fallback to top class if none over threshold."""
+    if detections:
+        return detections
+
+    overall_probs = probabilities.max(dim=0).values
+    top_idx = int(torch.argmax(overall_probs).item())
+    top_window = int(torch.argmax(probabilities[:, top_idx]).item())
+    span = spans[top_window]
+    fallback_label = idx_to_class.get(top_idx, normalize_class_label(str(top_idx)))
+    print("No labels above threshold; saving Grad-CAM for top class instead.")
+    return [
+        Detection(
+            class_idx=top_idx,
+            label=fallback_label,
+            confidence=overall_probs[top_idx].item(),
+            span=span,
+            window_idx=top_window,
+        )
+    ]
+
+
+def print_detections(detections: list[Detection]) -> None:
+    if not detections:
+        print("NO SIGNAL DETECTED (Background)")
+        return
+
+    for detection in detections:
+        start_sec = detection.span[0] / TARGET_SAMPLE_RATE
+        end_sec = detection.span[1] / TARGET_SAMPLE_RATE
+        print(
+            f"DETECTED: {humanize_label(detection.label)} ({detection.confidence*100:.1f}%) "
+            f"[{start_sec:.1f}s-{end_sec:.1f}s]"
+        )
+
+
 def predict(
     audio_path: Path,
     model_path: Path,
@@ -140,22 +242,8 @@ def predict(
         sys.exit(2)
 
     idx_to_class = load_class_mapping(mapping_path)
-
-    device = torch.device("cpu")
-    model = AudioResNet(num_classes=len(idx_to_class))
-    model.load_state_dict(torch.load(model_path, map_location=device))
-    model.eval()
-
-    waveform, sr = safe_load_audio(audio_path)
-    waveform = to_mono_and_resample(waveform, sr)
-
-    stride_samples = int(window_stride_sec * TARGET_SAMPLE_RATE)
-    if stride_samples <= 0:
-        print("Error: window stride must be positive.")
-        sys.exit(2)
-
-    window_waveforms, spans = create_windows(waveform, stride_samples)
-    input_tensor = torch.stack(window_waveforms, dim=0)  # (num_windows, 1, samples)
+    model = load_model(model_path, idx_to_class)
+    input_tensor, spans = prepare_windows_from_file(audio_path, window_stride_sec)
 
     cam_helper = GradCAM(model) if save_cam_dir else None
 
@@ -165,61 +253,29 @@ def predict(
 
     print(f"Processing: {audio_path}")
     print("---------------------------------------")
-    
-    detected = []
-    for idx, prob in enumerate(max_probs):
-        if prob > threshold:
-            label = idx_to_class.get(idx, normalize_class_label(str(idx)))
-            window_idx = int(best_windows[idx].item())
-            span = spans[window_idx]
-            detected.append((idx, label, prob.item(), span))
-            
-    if not detected:
-        print("NO SIGNAL DETECTED (Background)")
-    else:
-        for _, label, conf, span in detected:
-            start_sec = span[0] / TARGET_SAMPLE_RATE
-            end_sec = span[1] / TARGET_SAMPLE_RATE
-            print(
-                f"DETECTED: {humanize_label(label)} ({conf*100:.1f}%) "
-                f"[{start_sec:.1f}s-{end_sec:.1f}s]"
-            )
 
-    if save_cam_dir:
-        cam_targets = detected
-        if not cam_targets:
-            # Fall back to top logit so we always produce a visualization
-            overall_probs = probabilities.max(dim=0).values
-            top_idx = int(torch.argmax(overall_probs).item())
-            top_window = int(torch.argmax(probabilities[:, top_idx]).item())
-            span = spans[top_window]
-            cam_targets = [
-                (
-                    top_idx,
-                    idx_to_class.get(top_idx, normalize_class_label(str(top_idx))),
-                    overall_probs[top_idx].item(),
-                    span,
-                )
-            ]
-            print("No labels above threshold; saving Grad-CAM for top class instead.")
+    detections = collect_detections(max_probs, best_windows, idx_to_class, spans, threshold)
+    print_detections(detections)
 
-        for class_idx, label, conf, span in cam_targets:
-            window_idx = int(best_windows[class_idx].item()) if detected else int(torch.argmax(probabilities[:, class_idx]).item())
-            window_waveform = input_tensor[window_idx]
+    if save_cam_dir and cam_helper:
+        cam_targets = determine_cam_targets(detections, probabilities, spans, idx_to_class)
+
+        for detection in cam_targets:
+            window_waveform = input_tensor[detection.window_idx]
             mel_spec = model.mel_spectrogram(window_waveform)
             mel_db = model.amplitude_to_db(mel_spec).squeeze(0).cpu()
 
-            class_score = output[window_idx, class_idx]
+            class_score = output[detection.window_idx, detection.class_idx]
             cam = cam_helper.compute_cam(class_score)
-            outfile = save_cam_dir / f"{audio_path.stem}_class-{label}_window{window_idx}.png"
+            outfile = save_cam_dir / f"{audio_path.stem}_class-{detection.label}_window{detection.window_idx}.png"
             overlay_and_save_cam(
                 mel_db,
                 cam.cpu(),
                 outfile,
-                title=f"{humanize_label(label)} ({conf*100:.1f}%)",
+                title=f"{humanize_label(detection.label)} ({detection.confidence*100:.1f}%)",
             )
             print(f"Grad-CAM saved to: {outfile}")
-            
+
     print("---------------------------------------")
 
 

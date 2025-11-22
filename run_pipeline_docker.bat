@@ -3,10 +3,16 @@ REM Run the full COLREGS pipeline inside Docker on Windows (Command Prompt / Pow
 
 setlocal enabledelayedexpansion
 
-set IMAGE_NAME=kongsberg_entry
+set "IMAGE_NAME=%COLREGS_IMAGE_NAME%"
+if "%IMAGE_NAME%"=="" set "IMAGE_NAME=kongsberg_entry"
+set "BASE_IMAGE=%COLREGS_BASE_IMAGE%"
+set "PLATFORM=%COLREGS_DOCKER_PLATFORM%"
 set BUILD_IMAGE=0
 set GPU_FLAG=
 set GPU_READY=0
+set "BUILD_PLATFORM_ARG="
+set "RUN_PLATFORM_ARG="
+set "BUILD_BASE_ARG="
 
 if "%~1"=="--build" (
   set BUILD_IMAGE=1
@@ -19,14 +25,22 @@ if errorlevel 1 (
   exit /b 1
 )
 
+if not "%BASE_IMAGE%"=="" (
+  set "BUILD_BASE_ARG=--build-arg BASE_IMAGE=%BASE_IMAGE%"
+)
+if not "%PLATFORM%"=="" (
+  set "BUILD_PLATFORM_ARG=--platform %PLATFORM%"
+  set "RUN_PLATFORM_ARG=--platform %PLATFORM%"
+)
+
 if %BUILD_IMAGE%==1 (
   echo Building Docker image (%IMAGE_NAME%)...
-  docker build -t %IMAGE_NAME% .
+  docker build %BUILD_PLATFORM_ARG% %BUILD_BASE_ARG% -t %IMAGE_NAME% .
 ) else (
   docker image inspect %IMAGE_NAME% >nul 2>nul
   if errorlevel 1 (
     echo Image %IMAGE_NAME% not found. Building...
-    docker build -t %IMAGE_NAME% .
+    docker build %BUILD_PLATFORM_ARG% %BUILD_BASE_ARG% -t %IMAGE_NAME% .
   )
 )
 
@@ -56,7 +70,7 @@ if not errorlevel 1 (
 set HOST_PWD=%cd%
 
 echo Running pipeline inside Docker (image: %IMAGE_NAME%)...
-docker run --rm -it %GPU_FLAG% ^
+docker run --rm -it %GPU_FLAG% %RUN_PLATFORM_ARG% ^
   -v "%HOST_PWD%:/workspace" ^
   -w /workspace ^
   --entrypoint python ^

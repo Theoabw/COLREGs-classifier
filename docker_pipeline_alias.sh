@@ -7,10 +7,14 @@ unalias colregs_pipeline 2>/dev/null || true
 colregs_pipeline() {
   local image_name="${COLREGS_IMAGE_NAME:-kongsberg_entry}"
   local base_image="${COLREGS_BASE_IMAGE:-}"
-  local gpu_flag=""
+  local platform="${COLREGS_DOCKER_PLATFORM:-}"
+  local gpu_flag=()
   local gpu_ready=0
   local build_cmd=(docker build -t "${image_name}")
 
+  if [ -n "${platform}" ]; then
+    build_cmd+=(--platform "${platform}")
+  fi
   if [ -n "${base_image}" ]; then
     build_cmd+=(--build-arg "BASE_IMAGE=${base_image}")
   fi
@@ -32,12 +36,12 @@ colregs_pipeline() {
     if docker run --help 2>/dev/null | grep -q -- "--gpus"; then
       # Probe whether daemon actually accepts --gpus
       if docker run --rm --gpus all --entrypoint true "${image_name}" >/dev/null 2>&1; then
-        gpu_flag="--gpus all"
+        gpu_flag=(--gpus all)
         gpu_ready=1
       fi
     fi
     if [ "${gpu_ready}" -eq 0 ] && docker info 2>/dev/null | grep -q "Runtimes:.*nvidia"; then
-      gpu_flag="--runtime=nvidia"
+      gpu_flag=(--runtime=nvidia)
       gpu_ready=1
     fi
     if [ "${gpu_ready}" -eq 0 ]; then
@@ -45,10 +49,14 @@ colregs_pipeline() {
     fi
   fi
 
-  docker run --rm -it ${gpu_flag} \
-    -v "$(pwd)":/workspace \
-    -w /workspace \
-    --entrypoint python \
-    "${image_name}" \
-    src/run_full_pipeline.py "$@"
+  local run_args=(--rm -it)
+  if [ -n "${platform}" ]; then
+    run_args+=(--platform "${platform}")
+  fi
+  if [ "${#gpu_flag[@]}" -gt 0 ]; then
+    run_args+=("${gpu_flag[@]}")
+  fi
+  run_args+=(-v "$(pwd)":/workspace -w /workspace --entrypoint python "${image_name}" src/run_full_pipeline.py)
+
+  docker run "${run_args[@]}" "$@"
 }

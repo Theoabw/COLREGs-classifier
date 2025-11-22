@@ -4,14 +4,17 @@ set -euo pipefail
 
 IMAGE_NAME="${COLREGS_IMAGE_NAME:-kongsberg_entry}"
 BASE_IMAGE="${COLREGS_BASE_IMAGE:-}"
+PLATFORM="${COLREGS_DOCKER_PLATFORM:-}"
 BUILD_IMAGE=0
-GPU_FLAG=""
+GPU_FLAG=()
 GPU_READY=0
 
 if [ "${1:-}" = "--build" ]; then
   BUILD_IMAGE=1
   shift
 fi
+
+PIPELINE_ARGS=("$@")
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "Docker is not installed or not on PATH." >&2
@@ -20,23 +23,27 @@ fi
 
 if [ "${BUILD_IMAGE}" -eq 1 ] || ! docker image inspect "${IMAGE_NAME}" >/dev/null 2>&1; then
   echo "Building Docker image (${IMAGE_NAME})..."
-  if [ -n "${BASE_IMAGE}" ]; then
-    docker build --build-arg BASE_IMAGE="${BASE_IMAGE}" -t "${IMAGE_NAME}" .
-  else
-    docker build -t "${IMAGE_NAME}" .
+  build_cmd=(docker build -t "${IMAGE_NAME}")
+  if [ -n "${PLATFORM}" ]; then
+    build_cmd+=(--platform "${PLATFORM}")
   fi
+  if [ -n "${BASE_IMAGE}" ]; then
+    build_cmd+=(--build-arg "BASE_IMAGE=${BASE_IMAGE}")
+  fi
+  build_cmd+=(.)
+  "${build_cmd[@]}"
 fi
 
 # Detect GPU support
 if command -v nvidia-smi >/dev/null 2>&1; then
   if docker run --help 2>/dev/null | grep -q -- "--gpus"; then
     if docker run --rm --gpus all --entrypoint true "${IMAGE_NAME}" >/dev/null 2>&1; then
-      GPU_FLAG="--gpus all"
+      GPU_FLAG=(--gpus all)
       GPU_READY=1
     fi
   fi
   if [ "${GPU_READY}" -eq 0 ] && docker info 2>/dev/null | grep -q "Runtimes:.*nvidia"; then
-    GPU_FLAG="--runtime=nvidia"
+    GPU_FLAG=(--runtime=nvidia)
     GPU_READY=1
   fi
   if [ "${GPU_READY}" -eq 0 ]; then
@@ -52,9 +59,12 @@ else
 fi
 
 echo "Running pipeline inside Docker (image: ${IMAGE_NAME})..."
-docker run --rm -it ${GPU_FLAG} \
-  -v "${HOST_PWD}:/workspace" \
-  -w /workspace \
-  --entrypoint python \
-  "${IMAGE_NAME}" \
-  src/run_full_pipeline.py "$@"
+run_args=(--rm -it)
+if [ -n "${PLATFORM}" ]; then
+  run_args+=(--platform "${PLATFORM}")
+fi
+if [ "${#GPU_FLAG[@]}" -gt 0 ]; then
+  run_args+=("${GPU_FLAG[@]}")
+fi
+run_args+=(-v "${HOST_PWD}:/workspace" -w /workspace --entrypoint python "${IMAGE_NAME}" src/run_full_pipeline.py)
+docker run "${run_args[@]}" "${PIPELINE_ARGS[@]}"
