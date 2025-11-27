@@ -2,6 +2,8 @@
 Multi-Vessel Synthetic Data Generator for COLREGs.
 Generates audio scenes with 1-3 overlapping vessel signals using physics-based perturbations.
 """
+from __future__ import annotations
+
 import random
 import shutil
 from pathlib import Path
@@ -11,17 +13,34 @@ import numpy as np
 import librosa
 from pydub import AudioSegment
 
+from audio_utils import (
+    BACKGROUND_SEGMENT_MS,
+    SAMPLE_RATE,
+    SOURCE_DIR,
+    apply_random_eq,
+    apply_random_fades,
+    build_background_pool,
+    choose_random_clip_with_name,
+    discover_background_files,
+    discover_horn_files,
+    get_random_slice,
+    load_audio_files_dict,
+    select_background_segment,
+)
+
 # Paths
 SEED = 42
 BASE_DIR = Path(__file__).resolve().parent
-SOURCE_DIR = BASE_DIR / "source_audio"
 OUTPUT_DIR = BASE_DIR.parent / "dataset_multilabel"
 
-SAMPLE_RATE = 22_050
 TOTAL_SAMPLES = 5000
 
 # Source files
-DEFAULT_HORN_FILES = ["horn_synthetic_1_low.wav", "horn_synthetic_2_high.wav"]
+DEFAULT_HORN_FILES = [
+    "horn_synthetic_1_low_v1.wav",
+    "horn_synthetic_2_mid_v1.wav",
+    "horn_synthetic_3_high_v1.wav",
+]
 
 # Patterns (S=Short, L=Long, G=Gap, G2=Long Gap)
 PATTERNS: Dict[int, List[str]] = {
@@ -38,6 +57,7 @@ PATTERNS: Dict[int, List[str]] = {
     10: ["L", "G", "L", "G", "S", "G", "S"],
     11: ["L", "G", "S", "G", "L", "G", "S"],
 }
+
 
 def measure_pitch(filepath: Path) -> float:
     """
@@ -62,51 +82,6 @@ def measure_pitch(filepath: Path) -> float:
         
     return float(np.median(valid_f0))
 
-def load_audio_files(filenames: Sequence[str]) -> Dict[str, AudioSegment]:
-    """Load audio files and return a dict mapped by filename."""
-    tracks = {}
-    for name in filenames:
-        path = SOURCE_DIR / name
-        if not path.exists():
-            raise FileNotFoundError(f"Missing source audio: {path}")
-        tracks[name] = AudioSegment.from_file(path)
-    return tracks
-
-
-def discover_background_files() -> List[str]:
-    """
-    Use all WAV files that do NOT start with 'horn' as potential background/noise.
-    This picks up any ambient files dropped into source_audio without code edits.
-    """
-    candidates = sorted(SOURCE_DIR.glob("*.wav"))
-    backgrounds = [p.name for p in candidates if not p.name.lower().startswith("horn")]
-    if not backgrounds:
-        raise RuntimeError(
-            f"No background WAV files found in {SOURCE_DIR} (files not starting with 'horn')."
-        )
-    return backgrounds
-
-
-def discover_horn_files() -> List[str]:
-    """
-    Use all WAV files starting with 'horn' as ship sources.
-    Falls back to DEFAULT_HORN_FILES if discovery is empty.
-    """
-    candidates = sorted(SOURCE_DIR.glob("horn*.wav"))
-    horns = [p.name for p in candidates]
-    if horns:
-        return horns
-    return list(DEFAULT_HORN_FILES)
-
-def get_random_slice(audio: AudioSegment, duration_ms: int) -> AudioSegment:
-    if len(audio) <= duration_ms:
-        return audio
-    start = random.randint(0, len(audio) - duration_ms)
-    return audio[start : start + duration_ms]
-
-def choose_random_clip(clips_dict: Dict[str, AudioSegment]) -> Tuple[str, AudioSegment]:
-    name = random.choice(list(clips_dict.keys()))
-    return name, clips_dict[name]
 
 def create_ship_instance(
     base_horn: AudioSegment, 
@@ -138,8 +113,11 @@ def create_ship_instance(
     # 2. Volume Shift (Distance)
     # Apply the requested gain
     instance = instance.apply_gain(volume_gain_db)
+    instance = apply_random_eq(instance)
+    instance = apply_random_fades(instance)
     
     return instance
+
 
 def generate_pattern_audio(
     instance: AudioSegment,
@@ -164,20 +142,17 @@ def generate_pattern_audio(
             
     return signal
 
+
 def generate_scene(
     horns: Dict[str, AudioSegment],
     horn_pitches: Dict[str, float],
-    backgrounds: Dict[str, AudioSegment],
+    background_pool: Sequence[AudioSegment],
     sample_id: int
 ) -> Tuple[AudioSegment, str]:
     
     # 20 second background
-    bg_duration = 20000
-    _, bg_clip = choose_random_clip(backgrounds)
-    bg_noise = get_random_slice(bg_clip, bg_duration)
-    while len(bg_noise) < bg_duration:
-        bg_noise += bg_noise
-    bg_noise = bg_noise[:bg_duration]
+    bg_duration = BACKGROUND_SEGMENT_MS
+    bg_noise = select_background_segment(background_pool, bg_duration)
     
     final_mix = bg_noise
     active_labels = set()
@@ -227,7 +202,7 @@ def generate_scene(
         class_id = random.randint(1, 11)
         
         # Pick horn source
-        source_name, base_horn = choose_random_clip(horns)
+        source_name, base_horn = choose_random_clip_with_name(horns)
         base_pitch = horn_pitches.get(source_name, 440.0)
         
         # Rule 2: Distinct Timbre Mandate
@@ -254,49 +229,41 @@ def generate_scene(
                     collision = True
                     shift_dir = 1 if semitone_diff >= 0 else -1
                     extra_shift = shift_dir * 3.0
-                    final_shift += extra_shift
+                    final_shift = force_shift + extra_shift
                     candidate_pitch = base_pitch * (2 ** (final_shift / 12.0))
                     break
             attempts += 1
-            
-        # Create instance
-        ship_instance = create_ship_instance(base_horn, pitch_shift_semitones=final_shift, volume_gain_db=roles[i])
+        
+        active_pitches.append((candidate_pitch, random.randint(0, bg_duration - 1000)))
+        
+        # Rule 3: Temporal Separation
+        start_time = random.randint(0, bg_duration - 4000)
+        
+        # Rule 4: Turn Radius (Spacing)
+        if i > 0:
+            start_time = max(start_time, active_pitches[-2][1] + 500)
+        
+        # Create ship instance
+        instance = create_ship_instance(
+            base_horn, 
+            pitch_shift_semitones=final_shift, 
+            volume_gain_db=roles[i] if i < len(roles) else -5.0
+        )
         
         # Generate pattern
-        pattern_audio = generate_pattern_audio(ship_instance, PATTERNS[class_id])
-        pattern_dur = len(pattern_audio)
+        pattern = PATTERNS[class_id]
+        pattern_audio = generate_pattern_audio(instance, pattern)
         
-        # Rule 4 & 8: Pattern Integrity & Padding
-        min_start = 1000
-        max_start = 19000 - pattern_dur
+        # Rule 7: Clip Duration Cap (prevent truncation)
+        if start_time + len(pattern_audio) > bg_duration:
+            start_time = bg_duration - len(pattern_audio)
+            start_time = max(start_time, 0)
         
-        if max_start < min_start:
-            continue
-            
-        # Rule 3: No-Phasing
-        valid_start = False
-        start_attempts = 0
-        start_time = 0
-        
-        while not valid_start and start_attempts < 20:
-            start_time = random.randint(min_start, max_start)
-            valid_start = True
-            for _, existing_start in active_pitches:
-                 if abs(start_time - existing_start) < 500:
-                     valid_start = False
-                     break
-            start_attempts += 1
-            
-        if not valid_start:
-             continue
-             
-        # Success - add ship
         active_labels.add(class_id)
-        active_pitches.append((candidate_pitch, start_time))
         generated_ships.append((pattern_audio, start_time))
         ship_rms_values.append(pattern_audio.rms)
         ships_mixed += 1
-
+    
     # Rule 6: Signal-to-Noise Ratio (SNR) Clamp
     if ships_mixed > 0:
         min_ship_rms = min(ship_rms_values)
@@ -321,14 +288,18 @@ def generate_scene(
     
     return final_mix, filename
 
+
 def main():
     random.seed(SEED)
-    horns = load_audio_files(discover_horn_files())
-    backgrounds = load_audio_files(discover_background_files())
+    horns = load_audio_files_dict(discover_horn_files(DEFAULT_HORN_FILES))
+    backgrounds = load_audio_files_dict(discover_background_files())
+    background_pool = build_background_pool(
+        list(backgrounds.values()), segment_ms=BACKGROUND_SEGMENT_MS
+    )
     
     # Pre-calculate pitches for Rule 1
     print("Pre-calculating horn pitches...")
-    horn_pitches = {}
+    horn_pitches: Dict[str, float] = {}
     for name in horns:
         path = SOURCE_DIR / name
         horn_pitches[name] = measure_pitch(path)
@@ -340,7 +311,7 @@ def main():
     print(f"Generating {TOTAL_SAMPLES} samples into {OUTPUT_DIR} (old data cleared)...")
     
     for i in range(TOTAL_SAMPLES):
-        audio, filename = generate_scene(horns, horn_pitches, backgrounds, i)
+        audio, filename = generate_scene(horns, horn_pitches, background_pool, i)
         outfile = OUTPUT_DIR / filename
         audio.set_channels(1).set_frame_rate(SAMPLE_RATE).export(outfile, format="wav")
         
@@ -348,6 +319,7 @@ def main():
             print(f"Generated {i + 1} samples...")
             
     print("Generation complete.")
+
 
 if __name__ == "__main__":
     main()

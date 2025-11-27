@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
-import sys
 import shutil
 import tempfile
 import uuid
@@ -15,28 +14,10 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-# Ensure src/ is on the path when running under uvicorn
-ROOT = Path(__file__).resolve().parent.parent
-SRC_DIR = ROOT / "src"
-if str(SRC_DIR) not in sys.path:
-    sys.path.append(str(SRC_DIR))
-
-from inference import (  # type: ignore  # noqa: E402
-    GradCAM,
-    collect_detections,
-    determine_cam_targets,
-    load_model,
-    overlay_and_save_cam,
-    prepare_windows,
-)
-from utils import (  # type: ignore  # noqa: E402
-    TARGET_SAMPLE_RATE,
-    humanize_label,
-    load_class_mapping,
-    pattern_label,
-    repo_root,
-    safe_load_audio,
-)
+from colregs import inference as core_inference
+from colregs.audio import safe_load_audio
+from colregs.config import TARGET_SAMPLE_RATE, repo_root
+from colregs.labels import humanize_label, load_class_mapping, pattern_label
 
 
 ROOT = repo_root()
@@ -54,8 +35,8 @@ app = FastAPI(
 
 # Load model + class mapping once at startup (CPU-only, sequential processing)
 idx_to_class = load_class_mapping(MAPPING_PATH)
-model = load_model(MODEL_PATH, idx_to_class)
-cam_helper = GradCAM(model)
+model = core_inference.load_model(MODEL_PATH, idx_to_class)
+cam_helper = core_inference.GradCAM(model)
 model.eval()
 
 # Ensure only one inference runs at a time (matches sequential UX)
@@ -139,7 +120,7 @@ async def infer_audio(
         raise HTTPException(status_code=400, detail=f"Could not read audio: {exc}") from exc
 
     try:
-        input_tensor, spans = prepare_windows(waveform, sr, window_stride)
+        input_tensor, spans = core_inference.prepare_windows(waveform, sr, window_stride)
     except ValueError as exc:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -152,8 +133,8 @@ async def infer_audio(
         probabilities = torch.sigmoid(output)
         max_probs, best_windows = torch.max(probabilities, dim=0)  # per class
 
-        detections = collect_detections(max_probs, best_windows, idx_to_class, spans, threshold)
-        cam_targets = determine_cam_targets(detections, probabilities, spans, idx_to_class)
+        detections = core_inference.collect_detections(max_probs, best_windows, idx_to_class, spans, threshold)
+        cam_targets = core_inference.determine_cam_targets(detections, probabilities, spans, idx_to_class)
 
         cam_payloads: List[Dict[str, Any]] = []
         for detection in cam_targets:
@@ -165,7 +146,7 @@ async def infer_audio(
             cam = cam_helper.compute_cam(class_score)
 
             outfile = VIS_DIR / f"{tmp_path.stem}_class-{detection.label}_window{detection.window_idx}.png"
-            overlay_and_save_cam(
+            core_inference.overlay_and_save_cam(
                 mel_db,
                 cam.cpu(),
                 outfile,

@@ -1,73 +1,12 @@
-"""Evaluate the COLREGs classifier against a labeled folder of WAV files."""
+"""CLI wrapper for model evaluation."""
 
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
 
-import torch
-from sklearn.metrics import classification_report, multilabel_confusion_matrix
-from torch.utils.data import DataLoader
-
-from model import AudioResNet
-from train import ColregsDataset
-from utils import humanize_label, load_class_mapping, repo_root
-
-
-def evaluate(args: argparse.Namespace) -> None:
-    dataset = ColregsDataset(args.data_dir)
-    dataloader = DataLoader(
-        dataset,
-        batch_size=args.batch_size,
-        shuffle=False,
-        num_workers=args.num_workers,
-    )
-
-    idx_to_class = load_class_mapping(args.mapping_path)
-    target_names = [humanize_label(idx_to_class[i]) for i in range(len(idx_to_class))]
-
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = AudioResNet(num_classes=len(idx_to_class))
-    model.load_state_dict(torch.load(args.model_path, map_location=device))
-    model.to(device)
-    model.eval()
-
-    all_labels = []
-    all_preds = []
-    with torch.no_grad():
-        for inputs, labels in dataloader:
-            inputs = inputs.to(device)
-            labels = labels.to(device)
-            outputs = model(inputs)
-            probs = torch.sigmoid(outputs)
-            preds = (probs > args.threshold).float()
-
-            all_labels.append(labels.cpu())
-            all_preds.append(preds.cpu())
-
-    y_true = torch.cat(all_labels).numpy()
-    y_pred = torch.cat(all_preds).numpy()
-
-    print(f"Evaluated {len(y_true)} samples")
-    print("\nClassification Report (per class):")
-    print(
-        classification_report(
-            y_true,
-            y_pred,
-            target_names=target_names,
-            zero_division=0,
-            digits=3,
-        )
-    )
-
-    print("Confusion Matrices (TP, FP, FN per class):")
-    matrices = multilabel_confusion_matrix(y_true, y_pred)
-    for idx, matrix in enumerate(matrices):
-        tn, fp, fn, tp = matrix.ravel()
-        print(
-            f"Class {target_names[idx]} -> "
-            f"TP: {tp}, FP: {fp}, FN: {fn}, TN: {tn}"
-        )
+from colregs import evaluation
+from colregs.config import repo_root
 
 
 def parse_args() -> argparse.Namespace:
@@ -102,5 +41,18 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def main() -> None:
+    args = parse_args()
+    evaluation.evaluate(
+        data_dir=args.data_dir,
+        model_path=args.model_path,
+        mapping_path=args.mapping_path,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        threshold=args.threshold,
+    )
+
+
 if __name__ == "__main__":
-    evaluate(parse_args())
+    main()
+

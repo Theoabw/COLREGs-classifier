@@ -3,13 +3,19 @@
 CNN-based COLREGs whistle classifier packaged for single-command inference + training inside Docker.
 
 ### Repository Layout
-- `Dockerfile` – builds the single container judges will run.
-- `requirements.txt` – Torch + torchaudio + pydub dependencies.
-- `src/` – training + inference code (`inference.py`, `train.py`, shared `model.py` & `utils.py`).
-- `data_generation/` – reproducible audio generation toolkit with source WAVs under `source_audio/`.
-- `model_artifacts/` – committed `colregs_model.pth` and `class_mapping.json`.
-- `test_files/` – tiny WAVs the judges can mount for smoke tests.
-- `one_pager.pdf` – (not committed) add your own 1-page summary for submission.
+- `Dockerfile` - builds the single container judges will run.
+- `requirements.txt` - Torch + torchaudio + pydub dependencies.
+- `src/` - Python package code (`colregs` package + CLI wrappers in `train.py` / `inference.py` / `evaluate.py`).
+- `scripts/` - user-facing launcher scripts for Docker pipelines and prediction (POSIX + Windows).
+- `tools/` - local helper utilities (CUDA probe, test-audio generators).
+- `data_generation/` - reproducible audio generation toolkit with source WAVs under `source_audio/`.
+- `model_artifacts/` - committed `colregs_model.pth` and `class_mapping.json`.
+- `test_files/` - tiny WAVs the judges can mount for smoke tests.
+- `one_pager.pdf` - (not committed) add your own 1-page summary for submission.
+
+### Logging
+- Set `COLREGS_LOG_LEVEL=DEBUG` to see detailed pipeline progress (default: INFO).
+- Docker scripts surface logs from inside the container so you can track generation/training steps.
 
 ### Class Mappings
 The model classifies audio into one of 12 categories (0-11). Here is the meaning of each class:
@@ -34,10 +40,10 @@ The Docker build process is now platform-agnostic and handles file permissions a
 
 ```bash
 # Linux / macOS
-./run_pipeline_docker.sh --build
+./scripts/run_pipeline_docker.sh --build
 
 # Windows
-run_pipeline_docker.bat --build
+scripts\run_pipeline_docker.bat --build
 ```
 
 Manual build (if needed):
@@ -50,8 +56,8 @@ docker build -t kongsberg_entry .
 ```
 
 ### Platform Notes
-- **Linux**: The helper script `./run_pipeline_docker.sh` automatically passes your user ID to the container. This ensures that any files generated (datasets, models) are owned by you, not `root`.
-- **Windows**: Use `run_pipeline_docker.bat`. It defaults to a standard user ID (1000), which works seamlessly with Docker Desktop's file sharing.
+- **Linux**: The helper script `./scripts/run_pipeline_docker.sh` automatically passes your user ID to the container. This ensures that any files generated (datasets, models) are owned by you, not `root`.
+- **Windows**: Use `scripts\run_pipeline_docker.bat`. It defaults to a standard user ID (1000), which works seamlessly with Docker Desktop's file sharing.
 - **Apple Silicon**: The scripts automatically detect your architecture. If you need to force a specific platform (e.g., for CUDA emulation), set `COLREGS_DOCKER_PLATFORM=linux/amd64`.
 - **CPU Support**: The project is fully compatible with CPU-only environments (e.g., standard Linux servers). It automatically detects if a GPU is missing and falls back to CPU.
 
@@ -61,19 +67,30 @@ We provide convenient scripts for common tasks:
 **1. Train Pipeline (Generate -> Train)**
 ```bash
 # Windows
-train_pipeline.bat
+scripts\train_pipeline.bat
 
 # Linux / macOS
-./train_pipeline.sh
+./scripts/train_pipeline.sh
+
+# To push GPU harder (more loader workers/prefetch, TF32 on CUDA):
+./scripts/train_pipeline.sh --throughput
+
+# Control dataset caching:
+#   --dataset-cache auto|disk|ram|gpu
+#     auto: prefer GPU cache if available (fallback to RAM then disk)
+#     ram: preload waveforms into CPU RAM
+#     gpu: preload waveforms into GPU memory (fallback will be logged if OOM)
+#     disk: stream from disk (default when auto falls back)
+# System snapshots: add -b / --system-benchmark to log resource usage before/mid/after training.
 ```
 
 **2. Predict (Inference)**
 ```bash
 # Windows
-predict.bat path\to\audio.wav
+scripts\predict.bat path\to\audio.wav
 
 # Linux / macOS
-./predict.sh path/to/audio.wav
+./scripts/predict.sh path/to/audio.wav
 ```
 
 ### Inference (Manual)
@@ -115,7 +132,9 @@ docker run \
 ### Full Pipeline (Generate -> Train -> Evaluate)
 One command runs the entire workflow with 100 training epochs by default:
 ```bash
-./run_pipeline_docker.sh --clean
+./scripts/run_pipeline_docker.sh --clean
+# Short flags also work:
+# -c (clean), -g (skip generation), -t (skip training), -e (skip eval)
 ```
 - Generates fresh source horns/backgrounds, builds a synthetic multi-label dataset to `dataset_multilabel/`, trains, then evaluates on the generated set — all inside Docker with GPU if available.
 - Override knobs passed through to `src/run_full_pipeline.py`: `--epochs`, `--num-samples`, `--data-dir` (dataset target), `--output-dir` (model artifacts), `--skip-generation`, `--skip-training`, `--skip-eval`. Add `--build` to force image rebuild.
@@ -128,12 +147,12 @@ python src/evaluate.py --data_dir dataset_multilabel
 Flags mirror `train.py` (`--model-path`, `--mapping-path`, `--batch-size`, `--num-workers`, `--threshold`) so you can point at custom checkpoints. The script prints a multilabel classification report plus per-class confusion stats (TP/FP/FN/TN).
 
 ### Data Generation Story
-No public dataset was provided, so the `data_generation` folder is our “secret weapon”:
+### Data Generation Story
+No public dataset was provided, so the `data_generation` folder is our secret weapon:
 1. `python data_generation/create_clean_sources.py` builds 4 diverse synthetic horns (Low, High, Mid, Chord) + sea-noise ingredients.
-2. `python data_generation/generator_multilabel.py` creates 20s scenes with 0–3 vessels: realistic short/long/gap patterns, per-ship pitch/volume shifts, and random sea-noise backgrounds. Files are written to `dataset_multilabel/sample_<id>_labels_<c1>_<c2>.wav` (5k by default).
-3. Legacy single-signal pipeline remains in `data_generation/generator.py` / `dataset_output/` but the training loop targets the multi-label generator by default.
+2. `python data_generation/generator_multilabel.py` creates 20s scenes with 0-3 vessels: realistic short/long/gap patterns, per-ship pitch/volume shifts, and random sea-noise backgrounds. Files are written to `dataset_multilabel/sample_<id>_labels_<c1>_<c2>.wav` (5k by default).
+3. Legacy single-signal pipeline remains in `data_generation/generator_single.py` / `dataset_output/` but the training loop targets the multi-label generator by default.
 Point `src/train.py` at `dataset_multilabel` to retrain from scratch.
-
 ### Model & Interpretability
 - Architecture: `AudioResNet` (ResNet-18 backbone) with on-device MelSpectrogram + AmplitudeToDB front-end, 12 logits for multi-label COLREGs classes. Frequency/time masking applied during training.
 - Interpretability: `src/inference.py --save-cam-dir <folder>` saves Grad-CAM overlays for detected/top classes on the mel spectrogram.
